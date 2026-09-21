@@ -153,12 +153,14 @@ background 的路由是单个 `chrome.runtime.onMessage.addListener` 里的 `swi
 | 字段 | 默认 | `normalizeBarrageSettings` 归一化 | 作用 |
 |------|------|-----------------------------------|------|
 | `speed` | 1 | `clamp(0.5, 2)` | 滚动速度 = `BASE_BARRAGE_SPEED`(144) × speed；同时参与轨道碰撞的 duration 计算 |
-| `displayArea` | 25 | 吸附到 `[20, 25, 50, 75, 100]` | 容器高 `calc(Nvh + 1px)`；**兼作密度的 `areaScale = N / 25`** |
+| `displayArea` | 25 | 吸附到 `[12.5, 25, 50, 75, 100]` | 容器高 `calc(Nvh + 1px)`；**兼作密度的 `areaScale = N / 25`** |
 | `density` | 60 | `round(clamp(20, 100))` | 见下 |
 | `fontSize` | 16 | `round(clamp(12, 32))` | 行高 `max(24, ceil(fontSize * 1.5))` |
 | `opacity` | 85 | `round(clamp(MIN_BARRAGE_OPACITY=10, 100))` | 容器 `opacity` |
 
 `displayArea` 兼容一个旧字段 `rows`（`rows / 24 * 100` 迁移），当前没有代码写它。
+
+最小档 1/8（12.5%）是给上下带黑边的宽银幕电影准备的：16:9 屏幕上顶部黑边占屏高 `50 × (1 − 屏幕宽高比 / 片源宽高比)`，2.35:1 是 12.2%、2.39:1 是 12.8%，12.5% 正好卡在两者之间，弹幕带落进黑边里不压画面。这只是个折中值——16:10 屏上同一部片子的黑边是 16.0%，1.85:1 片源则只有 1.9%（任何档位都会压到画面）。要精确贴合得按 `videoWidth / videoHeight` 与视口比例实时算，且识别不了黑边烤进画面的 1920×1080 片源。
 
 ### 过滤与密度
 
@@ -240,6 +242,8 @@ background 的路由是单个 `chrome.runtime.onMessage.addListener` 里的 `swi
 
 悬浮条（`.crx-content`）**整条**都是拖拽把手（含图标按钮和彩色气泡），松手后横向**必须**吸附到左/右边缘（取较近的一侧），纵向保留拖放高度。拖动逻辑在 `src/hooks/useDraggableRail.ts`。
 
+气泡和三个图标按钮是 `.crx-content` 的**直接 flex 子项**，中间没有容器，间距靠 `space-between` 均分：富余空间切成 3 份落在项与项之间，两端只剩轨道自己的 `padding`，所以左右内缩必然对称。**别再给图标套一层容器** —— 那样 `space-between` 只在容器内部生效，容器末尾会多出一格间隙，看起来就是右边比左边空。图标样式用直接子选择器 `> .el-icon` 匹配，写成后代选择器会连带改掉面板里图标的颜色（比如弹窗的关闭按钮）。
+
 ### 拖拽手势
 
 - **拖拽监听挂 window，不给悬浮条 `setPointerCapture`**。指针捕获会把后续指针事件的目标重定向到捕获元素，`click` 的事件目标因此变成悬浮条本身，而图标按钮是它的**后代**（不是兄弟节点），就再也收不到点击了。代价是要自己收尾：`pointerup` / `pointercancel` / window `blur` 三条路径都收敛到 `endDrag()`，并在 `onBeforeUnmount` 里调 `stop()`。挂的是 `rail.ownerDocument.defaultView`（不是裸 `window`），全屏搬进 iframe 后仍然挂在正确的窗口上。
@@ -284,7 +288,7 @@ left: calc(var(--crx-rail-dock) + var(--crx-rail-dir) * var(--crx-rail-offset));
 
 面板是悬浮条的绝对定位子元素：
 
-- 左停靠时整体镜像（`is-left` 下 `border-radius` 反向、`flex-direction: row-reverse`，图标容器再反向一次抵消，面板 `right: auto; left: 15px`）。镜像后气泡才紧贴停靠边，收起时探出来的是彩色气泡而不是一截图标，两侧收起后的观感一致。
+- 左停靠时整体镜像（`is-left` 下 `border-radius` 反向、`flex-direction: row-reverse`，面板 `right: auto; left: 15px`）。镜像后气泡才紧贴停靠边，收起时探出来的是彩色气泡而不是一截图标，两侧收起后的观感一致。
 - 位置偏低时要翻到悬浮条上方（`is-panel-above`，判定见 `refreshPanelAbove`），否则固定 500px 高的播放列表会掉出视口底部。
 - 翻转判定拿的是常量 `PANEL_HEIGHT = 500`（配 `PANEL_OFFSET = 51`、`PANEL_MARGIN = 8`），所以两个面板的高度都必须钉死在预算内：**播放列表是固定 `height: 500px`，设置面板是 `max-height: 500px` + `__body` 内部滚动**。设置项只增不减，一旦让它按内容撑开，变高之后翻转就会算错（该翻不翻、翻了又顶出视口上沿）。
 - `idle-fullscreen` 的条件必须排除 `isDraggingBubble`：`preventDefault()` 抑制了按住期间的 compatibility mouse events，全屏下 `isMoving` 收不到信号会在 3s 后衰减，悬浮条会当场消失。
@@ -297,10 +301,16 @@ left: calc(var(--crx-rail-dock) + var(--crx-rail-dir) * var(--crx-rail-offset));
 
 ## 全屏（iframe）适配
 
-`fullscreenchange` 处理器（`content.ce.vue`）把 `#crx-root` 搬进全屏元素：全屏元素是同源 iframe 时搬进它的 `body`，并把 element-plus 的 CSS 变量以 `<style>` 注入该文档（变量来自 `element-plus/theme-chalk/el-var.css?raw` 的原始导入）；否则直接 append 到全屏元素下。**DOM 换了文档，JS 仍在顶层 realm**，所以第三方代码里挂在裸 `window` / `document` 上的监听会全部失灵：
+`fullscreenchange` 处理器（`content.ce.vue`）把 `#crx-root` 搬进全屏元素：全屏元素是同源 iframe 时搬进它的 `body`，并把 element-plus 的 CSS 变量以 `<style>` 注入该文档（变量来自 `element-plus/theme-chalk/el-var.css?raw` 的原始导入）；能承载子节点时（`canHostChildren`）直接 append 到全屏元素下；**不能承载时（媒体元素）不搬**，见下。**DOM 换了文档，JS 仍在顶层 realm**，所以第三方代码里挂在裸 `window` / `document` 上的监听会全部失灵：
 
 - element-plus 的滑块拖拽就栽在这里：`use-slider-button` 把 `mousemove`/`mouseup`/`contextmenu` 挂在模块作用域的 `window`（顶层）上，而按下走的 `mousedown` 是元素上的（发生在 iframe 里），于是全屏下拖不动；`onDragEnd` 不执行还会让 `initData.dragging` 卡在 true，之后连点轨道都失效。`src/hooks/useIframeMouseBridge.ts` 因此在 iframe 文档上旁听鼠标/触摸事件、原样重投到顶层 `window` 来兜住它。
 - 已有先例：`useDraggableRail` 用 `el.ownerDocument.defaultView` 取窗口，视口尺寸一律取 `ownerDocument.documentElement.clientWidth/clientHeight`。桥是同一个问题的反向解法 —— 那边能自己挑窗口，这边挑不了（element-plus 写死在 `window` 上），只能把事件送过去。
+
+### 媒体元素全屏时不搬 `#crx-root`
+
+本地视频拖进浏览器后打开的是 `file:///…` 的内置媒体页，它的 `document.fullscreenElement` **就是那个 `<video>` 本身** —— 原生控件的全屏按钮请求的是 media element 的全屏，不是某个包裹它的 div。替换元素的子节点属于 fallback content，只有浏览器无法播放媒体时才会显示，所以往它里面 `appendChild(root)` 等于让整份 UI 从布局树里消失。组件模板只有一个根节点 `.dialog-wrapper`（`popover="manual"`），悬浮条、面板、两个弹幕容器全在它里面，这就是「弹幕和悬浮条一起消失」的原因。B 站/腾讯/爱奇艺的全屏目标是包裹层 `<div>`，所以那些站点上看不到这个问题。
+
+不搬进去照样能看见：popover 本来就在顶层，处理器末尾的 `hidePopover()` + `showPopover()` 会在全屏元素入栈之后再把它压回栈顶（`hide` 前用 `:popover-open` 判一下，两个方向都会抛 `InvalidStateError`）。鼠标监听改挂 `documentElement`：悬浮条在顶层、不是 `<video>` 的后代，扫过它的 `mousemove` 冒泡不到视频，挂在全屏元素上会让 `isMoving` 3s 后误衰减，连带停掉弹幕 canvas 的 `resize()` 刷新。
 
 ### 事件桥的约束
 
@@ -317,6 +327,7 @@ left: calc(var(--crx-rail-dock) + var(--crx-rail-dir) * var(--crx-rail-offset));
 
 同一原因的遗留问题（暂未影响功能）：
 
+- 全屏元素是媒体元素时（本地视频页、裸 `<video controls>` 的页面），悬浮条画得出来但点不动：浏览器把全屏元素子树之外的内容置为 inert，`pointer-events` 也改不回来，只有 modal dialog 豁免。彻底修得接管全屏 —— 把 `<video>` 包进插件自己的容器、改为全屏这个容器，代价是第二次 `requestFullscreen` 要用户手势、原生全屏按钮还会变成切换语义。
 - 全屏 iframe 下「添加视频」对话框的 ESC 关闭失效（element-plus 把 keydown 挂在顶层 `document` 上），其滚动锁与焦点恢复也作用在顶层 `document.body` 上。
 - `to="body"` 的传送目标解析的是全局 document，往 body 上 teleport 的组件在全屏下会不可见。现有 `el-message` / `el-notification` 都显式传了 `appendTo`，滑块也全部关掉了 tooltip。
 

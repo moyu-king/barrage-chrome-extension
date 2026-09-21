@@ -44,7 +44,6 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
   width: var(--crx-rail-w);
   height: var(--crx-rail-h);
   padding: 0 5px;
@@ -62,12 +61,7 @@
 
     // 内部布局也镜像：气泡挪到贴着停靠边的一侧（悬浮条右端），收起时才和右停靠
     // 一样「探出彩色气泡」而不是探出一截图标 —— 气泡是拖拽把手，探出来才好直接抓。
-    // 图标容器反向一次抵消掉，视觉顺序不变。
     flex-direction: row-reverse;
-
-    .crx-content__controls {
-      flex-direction: row-reverse;
-    }
 
     // 面板镜像到左侧展开
     .crx-content-popup,
@@ -106,24 +100,17 @@
     }
   }
 
-  &__controls {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex: 1;
+  > .el-icon {
     // 触摸拖拽时不让滚动抢走指针。只能加在这种不滚动的区域上：
     // touch-action 由祖先链取交集，加在 .crx-content 上会让面板里的列表没法滚。
     touch-action: none;
+    color: rgba(0, 0, 0, 75%);
+    cursor: pointer;
+    transition: color 300ms;
 
-    .el-icon {
-      color: rgba(0, 0, 0, 75%);
-      cursor: pointer;
-      transition: color 300ms;
-
-      &.active,
-      &:hover {
-        color: $brand;
-      }
+    &.active,
+    &:hover {
+      color: $brand;
     }
   }
 

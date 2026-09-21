@@ -134,7 +134,7 @@ const barrageContainerStyle = computed(() => ({
 const barrageLineHeight = computed(() => getBarrageLineHeight(barrageSettings.fontSize))
 
 const displayAreaOptions = [
-  { label: '1/5', value: 20 },
+  { label: '1/8', value: 12.5 },
   { label: '1/4', value: 25 },
   { label: '1/2', value: 50 },
   { label: '3/4', value: 75 },
@@ -272,6 +272,10 @@ const { start: startMouseBridge, stop: stopMouseBridge } = useIframeMouseBridge(
 
 let lastFullscreenEl: Element | null = null
 
+function canHostChildren(el: Element) {
+  return !(el instanceof HTMLMediaElement)
+}
+
 document.addEventListener('fullscreenchange', () => {
   // 先无条件拆桥：下面每个早退分支（dialog/root 未就绪、拿不到 contentDocument）
   // 与退出全屏分支都不会再把它装回来。桥若留在 iframe 文档上，退出全屏后仍会把
@@ -313,9 +317,12 @@ document.addEventListener('fullscreenchange', () => {
       // 替 element-plus 把 iframe 里的鼠标事件转投到顶层 window，见 useIframeMouseBridge
       startMouseBridge(iframeDoc, root)
     }
-    else {
+    else if (canHostChildren(fullscreenElement)) {
       fullscreenElement.appendChild(root)
       start(fullscreenElement)
+    }
+    else {
+      start(document.documentElement)
     }
 
     isFullscreen.value = true
@@ -328,7 +335,9 @@ document.addEventListener('fullscreenchange', () => {
     close()
   }
 
-  dialog.value.hidePopover()
+  if (dialog.value.matches(':popover-open'))
+    dialog.value.hidePopover()
+
   dialog.value.showPopover()
   requestAnimationFrame(() => {
     rebuildDanmakuForSettings()
@@ -1137,25 +1146,23 @@ provide(contentInjectionKey, {
             </template>
           </Transition>
         </div>
-        <div :class="`${prefix}__controls`">
-          <el-icon title="重置弹幕" @click="destroyDanmaku()">
-            <Refresh />
-          </el-icon>
-          <el-icon
-            :class="{ active: showSettings }"
-            title="弹幕设置"
-            @click="toggleSettingsPanel"
-          >
-            <Setting />
-          </el-icon>
-          <el-icon
-            :class="{ active: showPopup }"
-            title="播放列表"
-            @click="togglePlaylistPanel"
-          >
-            <Operation />
-          </el-icon>
-        </div>
+        <el-icon title="重置弹幕" @click="destroyDanmaku()">
+          <Refresh />
+        </el-icon>
+        <el-icon
+          :class="{ active: showSettings }"
+          title="弹幕设置"
+          @click="toggleSettingsPanel"
+        >
+          <Setting />
+        </el-icon>
+        <el-icon
+          :class="{ active: showPopup }"
+          title="播放列表"
+          @click="togglePlaylistPanel"
+        >
+          <Operation />
+        </el-icon>
         <Transition :name="panelTransition">
           <div v-if="showPopup" :class="`${prefix}-popup`">
             <div :class="`${prefix}-popup__header`">
