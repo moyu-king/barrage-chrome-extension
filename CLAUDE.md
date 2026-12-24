@@ -16,7 +16,7 @@ pnpm lint:fix     # ESLint 自动修复
 pnpm protoc       # 根据 src/protobuf/barrage.proto 重新生成 protobuf 绑定
 ```
 
-`tests/stability.test.ts` 覆盖判重、LRU、密度排布、面板适配、请求复用、取消、并发、超时、时间偏移和快捷键；不依赖真实平台。
+`tests/stability.test.ts` 覆盖判重、LRU、密度排布、面板和菜单定位、请求复用、取消、并发、超时、时间偏移和快捷键；不依赖真实平台。
 
 ## 项目概览
 
@@ -38,7 +38,7 @@ src/
 │   ├── content.ce.vue       核心组件：弹幕、播放、悬浮条、全屏、增删改查 UI
 │   ├── video-list.ce.vue    视频网格 + 右键菜单 + 行内重命名
 │   ├── episode-list.vue     剧集列表（无 <style> 块，样式在 content.ce.scss）
-│   ├── context-menu.ce.vue  右键下拉菜单
+│   ├── context-menu.ce.vue  单例视频右键菜单
 │   ├── scroll-label.ce.vue  长文本跑马灯
 │   ├── popup.vue            工具栏弹窗外壳：「搜索」/「设置」两个 tab
 │   └── search-panel.vue     搜索面板 + 当前页面卡片
@@ -317,6 +317,10 @@ left: calc(var(--crx-rail-dock) + var(--crx-rail-dir) * var(--crx-rail-offset));
 - 左停靠时整体镜像（`is-left` 下 `border-radius` 反向、`flex-direction: row-reverse`，面板 `right: auto; left: 11px`）。镜像后气泡才紧贴停靠边，收起时探出来的是彩色气泡而不是一截图标，两侧收起后的观感一致。
 - `getPanelLayout` 按所在文档的视口宽高和悬浮条上下空间计算面板预算。下方能放下 500px 时优先向下，否则选较宽松的一侧，保留 12px 间隔、8px 边距；两侧不足 290px 时切换成视口内浮层。两种面板都不超过 500px，内容内部滚动，极矮视口允许整面板滚动。
 - `idle-fullscreen` 的条件必须排除 `isDraggingBubble`：`preventDefault()` 抑制了按住期间的 compatibility mouse events，全屏下 `isMoving` 收不到信号会在 3s 后衰减，悬浮条会当场消失。
+
+### 播放列表右键菜单
+
+`video-list.ce.vue` 只渲染一个 `ContextMenu`，用 `Teleport` 挂在 `dialogEl`（当前 Shadow DOM 内的 `.dialog-wrapper`）而不是 `body`。不要放回列表项、滚动容器或玻璃面板内：`backdrop-filter` 会改变 fixed 的定位参照系，弹层获得焦点时还可能滚动整块面板。定位使用 `clientX/Y`、实际菜单尺寸和 `ownerDocument.documentElement` 的可视宽高，按轴翻转并留边。聚焦需使用 `preventScroll: true`；关闭时解绑所属文档和窗口的监听器。
 
 ### 悬浮气泡
 

@@ -9,7 +9,7 @@ import { BarrageMode, Platform } from '../src/shared/models'
 import { BarrageCache } from '../src/utils/barrage-cache'
 import { createBarrageClock, formatOffset, getOffsetShortcut } from '../src/utils/barrage-clock'
 import { DEFAULT_BARRAGE_SETTINGS, filterBarragesForDisplay, prepareBarrages, sampleBarrages } from '../src/utils/barrage-settings'
-import { getPanelLayout } from '../src/utils/panel-layout'
+import { getContextMenuPosition, getPanelLayout } from '../src/utils/panel-layout'
 import { getVideoIdentity, hasIdentityOverlap } from '../src/utils/video-identity'
 
 function comment(offset: number, weight = 5, mode = BarrageMode.SCROLL): Barrage {
@@ -56,6 +56,28 @@ test('预处理不改变原数组；相同时间优先高权重；满密度仍�
   assert.equal(scroll[0].weight, 9)
   assert.equal(special[0], items[3])
   assert.equal(widths.get(items[2]), layout(1920)[0][0].width)
+})
+
+test('右键菜单使用视口坐标，不重复叠加右停靠面板或列表的滚动偏移', () => {
+  const viewport = { clientWidth: 1230, clientHeight: 655 }
+  const menu = { width: 126, height: 82 }
+  const pos = getContextMenuPosition({ x: 893, y: 183 }, menu, viewport)
+  assert.deepEqual(pos, { left: 896, top: 186 })
+  assert.deepEqual(getContextMenuPosition({ x: 1224, y: 648 }, menu, viewport), { left: 1095, top: 563 })
+})
+
+test('右键菜单在狭窄视口和四角均完整可见，宽高分别决定翻转方向', () => {
+  const menu = { width: 126, height: 82 }
+  for (const [clientWidth, clientHeight] of [[140, 98], [230, 250], [404, 615]]) {
+    const viewport = { clientWidth, clientHeight }
+    for (let x = 0; x <= clientWidth; x += 5) {
+      for (let y = 0; y <= clientHeight; y += 5) {
+        const { left, top } = getContextMenuPosition({ x, y }, menu, viewport)
+        assert(left >= 6 && left + menu.width <= clientWidth - 6)
+        assert(top >= 6 && top + menu.height <= clientHeight - 6)
+      }
+    }
+  }
 })
 
 test('面板优先放下方，放不下时翻转或改为视口内浮层', () => {

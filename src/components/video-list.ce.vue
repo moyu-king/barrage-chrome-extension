@@ -29,6 +29,7 @@ const {
 
 const prefix = 'crx-video-list'
 const loadingId = ref<number>()
+const menu = shallowRef<{ id: number, x: number, y: number, anchor: HTMLElement }>()
 let selectionSeq = 0
 const renameId = ref<Video['id'] | null>()
 const videoName = ref('')
@@ -57,6 +58,16 @@ function cancelSelection() {
   loadingId.value = undefined
 }
 
+function openMenu(event: MouseEvent, id: number) {
+  // 避免之前左键触发的异步选集完成后，在操作菜单时切走列表。
+  cancelSelection()
+  menu.value = { id, x: event.clientX, y: event.clientY, anchor: event.currentTarget as HTMLElement }
+}
+
+watch(currMenuVideos, (videos) => {
+  if (menu.value && !videos.some(video => video.id === menu.value?.id))
+    menu.value = undefined
+})
 watch(activeMenu, cancelSelection, { flush: 'sync' })
 onBeforeUnmount(cancelSelection)
 
@@ -163,11 +174,7 @@ function handleRename() {
               @change="handleRename"
             />
           </div>
-          <ContextMenu
-            v-else
-            @delete="handleDelete(video.id!)"
-            @update="renameId = video.id"
-          >
+          <div v-else @contextmenu.prevent.stop="openMenu($event, video.id!)">
             <el-button
               :type="selectedVideoId === video.id ? 'primary' : undefined"
               :loading="loadingId === video.id"
@@ -182,9 +189,18 @@ function handleRename() {
                 style="text-align: center;"
               />
             </el-button>
-          </ContextMenu>
+          </div>
         </template>
       </div>
     </el-scrollbar>
+    <!-- 玻璃面板会改变 fixed 定位的参照系；把唯一的菜单移出面板和滚动区，仍留在当前 Shadow DOM。 -->
+    <Teleport v-if="menu && dialogEl" :to="dialogEl">
+      <ContextMenu
+        :target="menu"
+        @close="menu = undefined"
+        @delete="handleDelete"
+        @update="renameId = $event"
+      />
+    </Teleport>
   </div>
 </template>

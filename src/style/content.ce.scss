@@ -12,11 +12,7 @@
 @use 'element-plus/theme-chalk/el-message.css';
 @use 'element-plus/theme-chalk/el-tooltip.css';
 @use 'element-plus/theme-chalk/el-notification.css';
-@use 'element-plus/theme-chalk/el-dropdown.css';
-@use 'element-plus/theme-chalk/el-dropdown-item.css';
-@use 'element-plus/theme-chalk/el-dropdown-menu.css';
 @use 'element-plus/theme-chalk/el-popper.css';
-@use 'element-plus/theme-chalk/el-button-group.css';
 @use 'element-plus/theme-chalk/el-badge.css';
 @use './theme.scss' as *;
 @use './animation.scss';
@@ -459,6 +455,43 @@
     cursor: pointer;
   }
   &__season { font-size: 13px; color: $muted; padding: 8px 3px; }
+}
+
+.crx-video-menu {
+  @include glass;
+  @include typeface;
+  position: fixed;
+  z-index: 100001;
+  visibility: hidden;
+  top: 0;
+  left: 0;
+  width: 126px;
+  max-width: calc(100% - 12px);
+  max-height: calc(100% - 12px);
+  box-sizing: border-box;
+  padding: 5px;
+  border-radius: 16px;
+  overflow: auto;
+  overscroll-behavior: contain;
+
+  button {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 8px 11px;
+    border: 0;
+    border-radius: 11px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+    .el-icon { font-size: 16px; }
+    &[data-action='delete'] { color: #bc2942; }
+    &:hover, &:focus-visible { background: #ffffffb8; }
+    &:focus-visible { outline: 2px solid $brand; outline-offset: -2px; }
+  }
 }
 
 .crx-empty {

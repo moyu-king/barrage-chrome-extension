@@ -20,3 +20,23 @@ export function getPanelLayout(top: number, bottom: number, width: number, heigh
     },
   }
 }
+
+/** 菜单和指针都使用所在文档的视口坐标，不叠加面板或滚动容器的偏移。 */
+export function getContextMenuPosition(
+  point: { x: number, y: number },
+  menu: { width: number, height: number },
+  viewport: { clientWidth: number, clientHeight: number },
+) {
+  function place(cursor: number, size: number, limit: number) {
+    const margin = 6
+    const gap = 3
+    const max = limit - size - margin
+    const start = cursor + gap <= max ? cursor + gap : cursor - size - gap
+    return Math.max(margin, Math.min(start, max))
+  }
+
+  return {
+    left: place(point.x, menu.width, viewport.clientWidth),
+    top: place(point.y, menu.height, viewport.clientHeight),
+  }
+}
