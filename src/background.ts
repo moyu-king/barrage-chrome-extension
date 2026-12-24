@@ -1,3 +1,4 @@
+import type { Video } from '@/shared/models'
 import { MessageType } from '@/message-type'
 import {
   createVideo,
@@ -87,6 +88,21 @@ chrome.runtime.onInstalled?.addListener(() => {
   })
 })
 
+// 仅在事务成功后广播。由后台发起，不依赖 popup 或发起操作的组件仍然存活。
+function broadcastVideoChange(change: { video: Video, renamed?: boolean } | { deletedId: number }) {
+  const payload = { type: MessageType.SYNC_CONTENT_DATA, ...change }
+  chrome.tabs.query({}, (tabs) => {
+    for (const tab of tabs) {
+      if (tab.id == null || !tab.url || !/^(?:https?|file):/i.test(tab.url))
+        continue
+      chrome.tabs.sendMessage(tab.id, payload, () => {
+        // 未注入内容脚本（例如未允许访问本地文件）的标签页无需处理。
+        void chrome.runtime.lastError
+      })
+    }
+  })
+}
+
 // addListener回调函数建议不加async，会改变sendResponse的执行时机
 chrome.runtime.onMessage.addListener((message, _, sendResponse) => {
   switch (message.type) {
@@ -99,7 +115,7 @@ chrome.runtime.onMessage.addListener((message, _, sendResponse) => {
     case MessageType.GET_BARRAGES: {
       const { params } = message
       if (!params) {
-        sendResponse({ data: [] })
+        sendResponse({ status: 0, message: '参数不完整', data: [] })
       }
       else {
         getAllBarrages(params).then((response) => {
@@ -111,7 +127,7 @@ chrome.runtime.onMessage.addListener((message, _, sendResponse) => {
     case MessageType.GET_EPISODES: {
       const { id } = message
       if (!id) {
-        sendResponse({ data: [] })
+        sendResponse({ status: 0, message: '参数不完整', data: [] })
       }
       else {
         getEpisodes(id).then((response) => {
@@ -123,6 +139,8 @@ chrome.runtime.onMessage.addListener((message, _, sendResponse) => {
     case MessageType.CREATE_VIDEO: {
       const { data } = message
       createVideo(data).then((response) => {
+        if (response.status === 1 && response.data)
+          broadcastVideoChange({ video: response.data })
         sendResponse(response)
       })
       break
@@ -137,6 +155,8 @@ chrome.runtime.onMessage.addListener((message, _, sendResponse) => {
     case MessageType.DELETE_VIDEO: {
       const { id } = message
       deleteVideo(id).then((response) => {
+        if (response.status === 1)
+          broadcastVideoChange({ deletedId: id })
         sendResponse(response)
       })
       break
@@ -144,6 +164,8 @@ chrome.runtime.onMessage.addListener((message, _, sendResponse) => {
     case MessageType.UPDATE_VIDEO: {
       const { data, id } = message
       updateVideo(id, data).then((response) => {
+        if (response.status === 1 && response.data)
+          broadcastVideoChange({ video: response.data, renamed: true })
         sendResponse(response)
       })
       break
@@ -152,20 +174,6 @@ chrome.runtime.onMessage.addListener((message, _, sendResponse) => {
       const { platform, keyword, page } = message
       searchVideos(platform, keyword, page).then((response) => {
         sendResponse(response)
-      })
-      break
-    }
-    case MessageType.SYNC_CONTENT_DATA: {
-      const payload = { type: MessageType.SYNC_CONTENT_DATA, video: message.video }
-      chrome.tabs.query({ status: 'complete' }, (tabs) => {
-        tabs.forEach((tab) => {
-          if (!tab.id || !tab.url || !/^https?:/i.test(tab.url))
-            return
-          chrome.tabs.sendMessage(tab.id, payload, () => {
-            // 部分标签页未注入 content script，忽略错误
-            void chrome.runtime.lastError
-          })
-        })
       })
       break
     }

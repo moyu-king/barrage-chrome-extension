@@ -34,7 +34,7 @@ src/
 ├── symbol.ts                contentInjectionKey + ContentInjection 接口
 ├── components/
 │   ├── content.vue          轻 DOM 包装层：floatBubbleOpened 开关，只渲染 <crx-content>
-│   ├── content.ce.vue       核心（约 1410 行）：弹幕、播放、悬浮条、全屏、增删改查 UI
+│   ├── content.ce.vue       核心组件：弹幕、播放、悬浮条、全屏、增删改查 UI
 │   ├── video-list.ce.vue    视频网格 + 右键菜单 + 行内重命名
 │   ├── episode-list.vue     剧集列表（无 <style> 块，样式在 content.ce.scss）
 │   ├── context-menu.ce.vue  右键下拉菜单
@@ -45,18 +45,22 @@ src/
 │   ├── useDraggableRail.ts     悬浮条拖拽 + 吸附
 │   ├── useIframeMouseBridge.ts 全屏 iframe 鼠标事件桥
 │   └── useCatchMouseMove.ts    mousemove 空闲检测（注意：导出名是 useCatchMoveMouse）
+├── shared/                  无后台副作用，供三个入口共享
+│   ├── models.ts            Platform、BarrageMode 和通信数据结构
+│   └── search.ts            搜索结果校验和 extractTvidFromUrl
 ├── service/                 仅 Service Worker 侧使用
-│   ├── base.ts              axios 实例、getDB()、Platform、Video、BaseResponse
+│   ├── base.ts              axios 实例、getDB()
 │   ├── video.ts             videos store 的唯一 CRUD 面
-│   ├── barrage.ts           3 个平台弹幕抓取器 + BarrageMode
+│   ├── barrage.ts           3 个平台弹幕抓取器
 │   ├── episode.ts           3 个平台剧集获取
-│   ├── search.ts            3 个平台搜索 + extractTvidFromUrl
+│   ├── search.ts            3 个平台搜索
 │   ├── emoji.ts             腾讯弹幕表情
-│   ├── manual-add.ts        URL→平台匹配 + 按 URL / 按页面 DOM 解析
 │   └── index.ts             桶导出
 ├── utils/
+│   ├── manual-add.ts        URL→平台匹配 + 按 URL / 按页面 DOM 解析
+│   ├── barrage-renderer.ts  弹幕节点和实例专用的评论列表
 │   └── barrage-settings.ts  播放设置 + 过滤/密度管线
-├── style/                   theme / common / animation / content.ce.scss
+├── style/                   theme / common / animation / content.ce.scss / popup.scss
 ├── types/                   auto-imports.d.ts、components.d.ts、danmaku.d.ts
 └── protobuf/                barrage.proto + 生成的绑定
 ```
@@ -83,7 +87,7 @@ Content Script ←→ Service Worker ←→ 平台 API（Bilibili/腾讯/爱奇�
 
 **这里有两套互不相干的命名空间**，改消息时最容易搞混：
 
-- **`MessageType` 数字枚举**（`src/message-type.ts`）——走 `chrome.runtime.sendMessage`，由 background 路由。定义在独立文件是为了避免 popup 导入 background 带来副作用；`background.ts` 把它 **re-export** 了一次（`export { MessageType }`），而 `content.ce.vue` / `video-list.ce.vue` / `episode-list.vue` 三个组件是从 `@/background` 导入的，所以这层转出是承重的，不能删。只有 `search-panel.vue` 直接从 `@/message-type` 导入。
+- **`MessageType` 数字枚举**（`src/message-type.ts`）——内容脚本与 popup 从 `@/message-type` 取枚举，避免在页面重复注册后台路由。保留 `background.ts` 的 `export { MessageType }` 兼容转出。增删改成功后由后台向普通页面和本地文件页广播 `SYNC_CONTENT_DATA`，发送方不再单独请求广播。
 - **裸字符串 `{ type: 'popup', ... }`** ——popup ↔ content 之间的设置同步，**不经 background**，也不属于 `MessageType`。popup 用 `sendMsgToAllContent` 遍历所有标签页发 `chrome.tabs.sendMessage`；`content.vue` 认 `floatBubbleOpened`，`content.ce.vue` 认 `isCustomPlay`。
 
 background 的路由是单个 `chrome.runtime.onMessage.addListener` 里的 `switch (message.type)`，**`return true` 写在 switch 外面、是无条件的**（不是只在异步分支里），所以包括 `GET_VIDEO_NAME`、`OPEN_ADD_PANEL` 这些没有 case 的类型也会返回 `true`。监听器回调不能写成 `async`。
@@ -97,7 +101,12 @@ background 的路由是单个 `chrome.runtime.onMessage.addListener` 里的 `swi
 **IndexedDB**（`barrage_database`，version 1，store `videos`，`keyPath: 'id'` + `autoIncrement`）：持久化用户添加的视频条目。`getDB()`（`service/base.ts`）把连接 promise 惰性缓存起来。记录形状即 `Video`：
 
 ```ts
-{ id?: number, name: string, platform: Platform, params: Record<string, any> }
+interface Video {
+  id?: number
+  name: string
+  platform: Platform
+  params: Record<string, any>
+}
 ```
 
 `id` 可选，因为是 autoIncrement 分配的。**只有 Service Worker 侧碰 IndexedDB**，CRUD 全部收口在 `service/video.ts`（content 与 popup 一律通过消息间接读写）。
@@ -116,11 +125,11 @@ background 的路由是单个 `chrome.runtime.onMessage.addListener` 里的 `swi
 
 `popup.vue` 的 `floatBubbleOpened` 与 `isCustomPlay` 两个 watcher 都**不带 `immediate`**：只有用户真正拨动开关时才写 storage 并广播。`isCustomPlay` 曾带 `{ immediate: true }`，后果是每次打开 popup 都无条件广播一次存储的模式 —— 内容脚本收到后会走 `setCustomPlay()` 重跑媒体识别，把已经自动降级（见「渲染」）的页面反复拽回注定失败的自动模式并重复弹提示。
 
-**弹幕数据**：按需从平台 API 获取，缓存在内存中的 `barragesMap`（`Map<string, Barrage[]>`，以剧集 `vid` 为键）。不持久化。
+**弹幕数据**：内存缓存 `barragesMap` 按本地视频 ID 和剧集 `vid` 两级索引，不持久化。`content.ce.vue` 统一处理选集；切集、加载中返回、删除和卸载使旧请求失效。浏览中的 `selectedVideoId` 和播放中的 `playbackVideoId` 分离，自动模式返回列表不会中断已加载的剧集。
 
 ### 平台支持
 
-`Platform` 枚举（`service/base.ts`）：**1 = 腾讯，2 = Bilibili，3 = 爱奇艺**（B 站是中间值，别按直觉假设顺序）。分发通过以 `Platform` 为键的 `platformToRequest` 查找对象实现。
+`Platform` 枚举（`shared/models.ts`）：**1 = 腾讯，2 = Bilibili，3 = 爱奇艺**（B 站是中间值，别按直觉假设顺序）。分发通过以 `Platform` 为键的 `platformToRequest` 查找对象实现。
 
 | 平台 | 弹幕抓取器 | 分段 | 并发 | 格式 |
 |------|----------|------|------|------|
@@ -130,9 +139,9 @@ background 的路由是单个 `chrome.runtime.onMessage.addListener` 里的 `swi
 
 剧集来源：Bilibili 走 `pgc/view/web/season`；腾讯走 `PageServer/GetPageData` RPC（两阶段，先 `page_context: ''` 抓 tab 再逐页取）；爱奇艺走 `album/avlistinfo`，只有 `tvid` 时回退 `playervideoinfo`。
 
-抓取侧公共设施在 `service/barrage.ts`：`requestWithRetry`（最多 3 次，退避 `250 * 2 ** attempt` ms）与 `fetchInBatches`（标称并发 6）。各抓取器在 `!params.duration || !params.vid` 或抛错时返回 `[]`，不会向上抛。
+抓取侧公共设施在 `service/barrage.ts`：`requestWithRetry`（最多 3 次，退避 `250 * 2 ** attempt` ms）与 `fetchInBatches`（默认并发 6）。分段重试耗尽返回 `null`，成功但无弹幕才是 `[]`。有失败且无可用数据返回 `status: 0`；有可用数据则标记 `partial`。只有完整成功才写入缓存。
 
-**一个坑**：`GET_BARRAGES` 的调用方（`content.ce.vue`、`episode-list.vue`）都会在 `params` 里多传一个 `filter: true`，但**服务端完全忽略它** —— 过滤发生在客户端的渲染管线里，不在抓取侧。
+`GET_BARRAGES` 由 `content.ce.vue` 发起，过滤发生在客户端。`episode-list.vue` 只发出选集事件。滚动与固定弹幕都使用 `utils/barrage-renderer.ts` 创建文本和表情节点，不将平台内容作为 HTML 解析。
 
 ### 跨域请求
 
@@ -164,6 +173,8 @@ background 的路由是单个 `chrome.runtime.onMessage.addListener` 里的 `swi
 
 ### 过滤与密度
 
+原始弹幕存普通 Map，当前集用 `shallowRef` 整体替换。`barrageLayout` 只含速度、字号、密度、显示区域。透明度直接作用于滚动和固定舞台，松手保存，不参与过滤或实例重建。过滤结果保留轨道与估算宽度。弹幕库会给评论挂载 DOM 节点，`createDanmakuComments` 须为每个实例新建评论列表，不放进响应式缓存。
+
 `filterBarragesForDisplay(barrages, platform, settings, stageWidth, stageHeight)` 是唯一入口，按固定顺序跑：
 
 1. 按 `offset` 升序排序（`weight` 降序打破并列），**排的是副本**。
@@ -173,7 +184,7 @@ background 的路由是单个 `chrome.runtime.onMessage.addListener` 里的 `swi
 5. 滚动弹幕走 `selectNonOverlappingScrollBarrages` 分配轨道。
 6. 固定弹幕走 `limitSpecialBarrages`。
 
-**没有模式白名单**。`BarrageMode`（`service/barrage.ts`）有 `SCROLL=0 / BOTTOM=4 / TOP=5 / REVERSE=6 / ADVANTAGE=7 / CODE=8 / SCRIPT=9`，但代码只特判 TOP/BOTTOM，`REVERSE`/`ADVANTAGE`/`CODE`/`SCRIPT` 会被当成滚动弹幕渲染。渲染侧 `specialComments` 又进一步收敛成 `mode === TOP ? 'top' : 'bottom'` —— **任何非 TOP 的 special 都按底部渲染**。实际抓取器只产出 SCROLL/TOP/BOTTOM。
+**没有模式白名单**。`BarrageMode`（`shared/models.ts`）有 `SCROLL=0 / BOTTOM=4 / TOP=5 / REVERSE=6 / ADVANTAGE=7 / CODE=8 / SCRIPT=9`，但代码只特判 TOP/BOTTOM，`REVERSE`/`ADVANTAGE`/`CODE`/`SCRIPT` 会被当成滚动弹幕渲染。渲染侧 `createDanmakuComments` 又进一步收敛成 `mode === TOP ? 'top' : 'bottom'` —— **任何非 TOP 的 special 都按底部渲染**。实际抓取器只产出 SCROLL/TOP/BOTTOM。
 
 一个 `density` 驱动 5 套机制：
 
@@ -207,10 +218,10 @@ background 的路由是单个 `chrome.runtime.onMessage.addListener` 里的 `swi
 两者共享一个媒体元素（自动模式用真实的 `<video>`，自定义模式用 `fakeMedia`）。生命周期三个函数分工明确：
 
 - `initDanmaku()` —— 一起创建。内部先解析媒体元素：非自定义模式找页面 `<video>`，找不到再扫同源 iframe；仍然没有就弹 `ElNotification` 并**直接赋值 `isCustomPlay.value = true` 回退到自定义模式**（这里刻意不走 `setCustomPlay`；降级也**只写本地 ref、不写 storage**，所以 storage 里仍是「自动」—— 本页的真实模式看悬浮球气泡上的 `A`/`C`，popup 的开关只是设置本身）。Danmaku 库构造函数内部会调用 `resize()`，因此仅在视口/布局变化后才需要显式 `resize()`。
-- `destroyInstances()` —— 只销毁实例、清 `loadedVId`，**不动时间也不动播放态**。
+- `destroyInstances()` —— 只销毁实例，**不动时间也不动播放态**。
 - `destroyDanmaku(resetTime = true)` —— 在 `destroyInstances()` 之上停表 + `isPlaying = false` + 复位时间。
 
-`rebuildDanmakuForSettings()`（设置变更 / 视口变化 / 全屏切换后）走的是 `destroyInstances()` + `initDanmaku()`。
+`rebuildDanmakuForSettings()`（布局设置变更 / 视口变化 / 全屏切换后）走的是 `destroyInstances()` + `initDanmaku()`。 `ResizeObserver` 监听滚动舞台，初始化前把真实宽高写入 ref，确保尺寸变化使轨道分配缓存失效。
 
 ## 播放模式
 
@@ -301,7 +312,7 @@ left: calc(var(--crx-rail-dock) + var(--crx-rail-dir) * var(--crx-rail-offset));
 
 ## 全屏（iframe）适配
 
-`fullscreenchange` 处理器（`content.ce.vue`）把 `#crx-root` 搬进全屏元素：全屏元素是同源 iframe 时搬进它的 `body`，并把 element-plus 的 CSS 变量以 `<style>` 注入该文档（变量来自 `element-plus/theme-chalk/el-var.css?raw` 的原始导入）；能承载子节点时（`canHostChildren`）直接 append 到全屏元素下；**不能承载时（媒体元素）不搬**，见下。**DOM 换了文档，JS 仍在顶层 realm**，所以第三方代码里挂在裸 `window` / `document` 上的监听会全部失灵：
+`fullscreenchange` 处理器（`content.ce.vue`）把 `#crx-root` 搬进全屏元素：全屏元素是同源 iframe 时搬进它的 `body`，样式随 Shadow DOM 迁移，不向 iframe 注入全局变量；能承载子节点时（`canHostChildren`）直接 append 到全屏元素下；**不能承载时（媒体元素）不搬**，见下。**DOM 换了文档，JS 仍在顶层 realm**，所以第三方代码里挂在裸 `window` / `document` 上的监听会全部失灵：
 
 - element-plus 的滑块拖拽就栽在这里：`use-slider-button` 把 `mousemove`/`mouseup`/`contextmenu` 挂在模块作用域的 `window`（顶层）上，而按下走的 `mousedown` 是元素上的（发生在 iframe 里），于是全屏下拖不动；`onDragEnd` 不执行还会让 `initData.dragging` 卡在 true，之后连点轨道都失效。`src/hooks/useIframeMouseBridge.ts` 因此在 iframe 文档上旁听鼠标/触摸事件、原样重投到顶层 `window` 来兜住它。
 - 已有先例：`useDraggableRail` 用 `el.ownerDocument.defaultView` 取窗口，视口尺寸一律取 `ownerDocument.documentElement.clientWidth/clientHeight`。桥是同一个问题的反向解法 —— 那边能自己挑窗口，这边挑不了（element-plus 写死在 `window` 上），只能把事件送过去。
@@ -328,7 +339,7 @@ left: calc(var(--crx-rail-dock) + var(--crx-rail-dir) * var(--crx-rail-offset));
 同一原因的遗留问题（暂未影响功能）：
 
 - 全屏元素是媒体元素时（本地视频页、裸 `<video controls>` 的页面），悬浮条画得出来但点不动：浏览器把全屏元素子树之外的内容置为 inert，`pointer-events` 也改不回来，只有 modal dialog 豁免。彻底修得接管全屏 —— 把 `<video>` 包进插件自己的容器、改为全屏这个容器，代价是第二次 `requestFullscreen` 要用户手势、原生全屏按钮还会变成切换语义。
-- 全屏 iframe 下「添加视频」对话框的 ESC 关闭失效（element-plus 把 keydown 挂在顶层 `document` 上），其滚动锁与焦点恢复也作用在顶层 `document.body` 上。
+- 全屏 iframe 下「添加视频」对话框的 ESC 关闭失效（element-plus 把 keydown 挂在顶层 `document` 上），焦点恢复也作用在顶层文档；对话框已禁用滚动锁，避免修改宿主页 `body`。
 - `to="body"` 的传送目标解析的是全局 document，往 body 上 teleport 的组件在全屏下会不可见。现有 `el-message` / `el-notification` 都显式传了 `appendTo`，滑块也全部关掉了 tooltip。
 
 ## UI 组件与样式
@@ -337,14 +348,15 @@ left: calc(var(--crx-rail-dock) + var(--crx-rail-dir) * var(--crx-rail-offset));
 
 Content Script 的 UI 使用 Vue Custom Elements 以避免与宿主页面的 CSS 冲突。`content.vue` 是唯一的例外（轻 DOM，直接挂在 `#crx-root` 下），它只负责 `floatBubbleOpened` 开关，`v-if` 控制 `<crx-content>` 的存在与否。
 
-组件间通过 Vue `provide/inject` 使用 `contentInjectionKey`（定义在 `src/symbol.ts`，接口 `ContentInjection` 共 12 个字段：`dialogEl`、`barragesMap`、`videos`、`selectedVideoId`、`selectedVId`、`episodesMap`、`videoMap`、`selectedEpisode`、`isCustomPlay`、`isEpisodeOrderDesc`、`videoGroup`、`emojiMap`）共享状态。provide 在 `content.ce.vue`，inject 在 `video-list.ce.vue` / `episode-list.vue`（两处都用了非空断言 `!`）。
+组件间通过 Vue `provide/inject` 使用 `contentInjectionKey`（定义在 `src/symbol.ts`）共享列表和当前选择。provide 在 `content.ce.vue`，inject 在 `video-list.ce.vue` / `episode-list.vue`。弹幕缓存和请求状态由父组件独占。
 
 ### 样式
 
 - Element Plus 按需自动导入（unplugin-vue-components + unplugin-auto-import），`IconsResolver` 的 `enabledCollections: ['ep']` 且**排在 `ElementPlusResolver` 前面**。
 - Vue 的 API 全部自动导入，组件里看不到 `import { ref }`。
-- Content Script 样式集中在 `src/style/content.ce.scss`（约 634 行，整个 shadow tree 的唯一样式表，里面 `@use` 了 15 个 element-plus 组件样式）。`episode-list.vue` 没有 `<style>` 块，它的 `.crx-episode` 样式也在这里。Popup 样式内联在 `popup.vue` 中。
-- `common.scss` 只做 `html, body { margin: 0 }`。它被**两个地方**引入：`content.ts` 的 `import './style/index.scss'` 进宿主页轻 DOM（margin 真的生效）、`content.ce.scss` 的 `@use './index.scss'` 进 shadow（那两条选择器什么都不匹配）—— 所以别指望 shadow tree 里有任何全局重置。
+- 两个 `ElementPlusResolver` 均设置 `importStyle: false`，避免共享 JS 把全局 CSS 带到宿主页。增加组件时，在实际使用它的入口显式引入对应组件及其依赖样式。
+- `src/style/content.ce.scss` 及 `.ce.vue` 子组件的样式仅在 Shadow DOM 内生效。`@extend :root` 让 Element Plus 变量在 `:host` 上生效，主题色在默认变量之后加载。
+- `src/style/popup.scss` 是 popup 专用入口。只有它引入带有 `html, body { margin: 0 }` 的 `common.scss`。`content.ts` 不得导入全局样式，也不要从 `@/service` 取值；跨入口的纯数据与函数放在 `src/shared/`。
 - `theme.scss` 用 `:host, :root` 双选择器写 element-plus 的 `--el-color-primary*`，`:host` 命中 shadow、`:root` 命中普通页面（popup），各自在对方语境下不匹配。
 - 自定义属性的值不会被 Sass 求值，**必须用 `#{}` 插值**，否则会原样输出 `$brand`。
 
@@ -352,4 +364,4 @@ Content Script 的 UI 使用 Vue Custom Elements 以避免与宿主页面的 CSS
 
 `@crxjs/vite-plugin` 在构建时处理 `manifest.json`。它解析 content script 路径（`src/content.ts`）、注入 Web Components polyfill（`custom-elements.min.js`，manifest 里显式列在 `content.ts` 之前），并生成可直接加载的 `dist/` 目录。在 Chrome 中以「已解压的扩展程序」方式加载 `dist/` 目录即可使用。
 
-`manifest.json` 的权限是 6 个（`activeTab`、`tabs`、`storage`、`declarativeNetRequest`、`declarativeNetRequestWithHostAccess`、`declarativeNetRequestFeedback`）配 6 条 host_permissions，content script 匹配 `<all_urls>`。没有 `web_accessible_resources`，样式靠 JS 导入注入而不是 manifest 的 `css` 字段。
+`manifest.json` 的权限是 6 个（`activeTab`、`tabs`、`storage`、`declarativeNetRequest`、`declarativeNetRequestWithHostAccess`、`declarativeNetRequestFeedback`）配 6 条 host_permissions，content script 匹配 `<all_urls>`。源清单不手写 `web_accessible_resources`，由插件在构建时生成。检查 `dist/manifest.json` 时，内容脚本不应有 `css` 字段，页面资源也不应包含后台脚本。

@@ -9,5 +9,18 @@ export default antfu({
   },
   ignores: [
     'src/protobuf/**/*',
+    'dist/**',
+    'public/**',
+    '.husky/**',
+    'output/**',
+    'coverage/**',
+    'temp/**',
+    '**/__snapshots__/**',
+    '**/.*rc.{js,cjs}',
+    '**/*.{css,pcss,scss,svg}',
+    '**/*.min.*',
+    '**/LICENSE*',
+    '**/CHANGELOG.md',
+    '**/{package-lock.json,pnpm-lock.yaml,yarn.lock}',
   ],
 })

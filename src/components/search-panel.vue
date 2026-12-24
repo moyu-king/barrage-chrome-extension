@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import type { SearchResult, Video, VideoCreateOpt } from '@/service'
+import type { SearchResult, Video, VideoCreateOpt } from '@/shared/models'
 import { Loading, Search } from '@element-plus/icons-vue'
 import { MessageType } from '@/message-type'
-import { isSearchResultValid, matchManualAddPlatform, resolveManualAddFromUrl } from '@/service'
-import { Platform } from '@/service/base'
+import { Platform } from '@/shared/models'
+import { isSearchResultValid } from '@/shared/search'
+import { matchManualAddPlatform, resolveManualAddFromUrl } from '@/utils/manual-add'
 import { buildVideoIdentityIndex, getVideoIdentity, hasIdentityOverlap } from '@/utils/video-identity'
 
 type CreateVideoResult
@@ -140,10 +141,6 @@ function sendCreateVideo(data: VideoCreateOpt): Promise<CreateVideoResult> {
         return
       }
 
-      chrome.runtime.sendMessage({
-        type: MessageType.SYNC_CONTENT_DATA,
-        video: response.data,
-      })
       resolve({ ok: true, video: response.data })
     })
   })

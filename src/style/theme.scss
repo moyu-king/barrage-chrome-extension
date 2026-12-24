@@ -5,8 +5,7 @@
 $brand: #6978ff;
 
 /**
- * Element Plus 的默认主题定义在页面文档的 :root 上，再继承进 custom element 的 shadow tree。
- * 这里在更近的祖先上重新声明，因此不依赖样式表的注入顺序：
+ * 两个样式入口都在 Element Plus 默认变量之后加载品牌色：
  * - :host 命中 content script 的 shadow tree
  * - :root 命中 popup 这类普通页面
  * 各自在不适用的场景下匹配不到任何元素，不会互相干扰。

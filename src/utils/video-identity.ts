@@ -1,4 +1,4 @@
-import { Platform } from '@/service'
+import { Platform } from '@/shared/models'
 
 /** 能提供判重身份的最小结构，`Video` 与 `SearchResult` 都满足 */
 export interface VideoIdentitySource {

@@ -1,15 +1,10 @@
 import type { DBSchema, IDBPDatabase } from 'idb'
+import type { Video } from '@/shared/models'
 
 import axios from 'axios'
 import { openDB } from 'idb'
 
 export const instance = axios.create()
-
-export interface BaseResponse<T extends Record<string, any> | Array<Record<string, any>> | null> {
-  status: 0 | 1
-  message: string
-  data: T
-}
 
 instance.interceptors.response.use(
   (response) => {
@@ -21,19 +16,6 @@ instance.interceptors.response.use(
 )
 
 /* ==================== indexDB ==================== */
-export enum Platform {
-  TENCENT = 1,
-  BILIBILI,
-  IQIYI,
-}
-
-export interface Video {
-  id?: number
-  name: string
-  platform: Platform
-  params: Record<string, any>
-}
-
 export interface IDB extends DBSchema {
   videos: {
     key: number

@@ -1,0 +1,13 @@
+// 仅 popup 使用普通文档级样式，内容脚本不得导入此入口。
+@use 'element-plus/theme-chalk/base.css';
+@use 'element-plus/theme-chalk/el-icon.css';
+@use 'element-plus/theme-chalk/el-button.css';
+@use 'element-plus/theme-chalk/el-input.css';
+@use 'element-plus/theme-chalk/el-scrollbar.css';
+@use 'element-plus/theme-chalk/el-segmented.css';
+@use 'element-plus/theme-chalk/el-switch.css';
+@use 'element-plus/theme-chalk/el-link.css';
+@use 'element-plus/theme-chalk/el-badge.css';
+@use 'element-plus/theme-chalk/el-message.css';
+@use './theme.scss';
+@use './common.scss';

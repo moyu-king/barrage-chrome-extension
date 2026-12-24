@@ -12,11 +12,14 @@ chrome.storage.local.get(['floatBubbleOpened']).then((result) => {
   }
 })
 
-chrome.runtime.onMessage.addListener((request) => {
-  if (request.type === 'popup' && 'floatBubbleOpened' in request) {
+function handleMessage(request: { type: string, floatBubbleOpened?: boolean }) {
+  if (request.type === 'popup' && typeof request.floatBubbleOpened === 'boolean') {
     floatBubbleOpened.value = request.floatBubbleOpened
   }
-})
+}
+
+chrome.runtime.onMessage.addListener(handleMessage)
+onBeforeUnmount(() => chrome.runtime.onMessage.removeListener(handleMessage))
 </script>
 
 <template>

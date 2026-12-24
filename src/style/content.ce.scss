@@ -1,4 +1,4 @@
-@use './theme.scss' as *;
+@use 'element-plus/theme-chalk/base.css';
 @use 'element-plus/theme-chalk/el-icon.css';
 @use 'element-plus/theme-chalk/el-button.css';
 @use 'element-plus/theme-chalk/el-input-number.css';
@@ -14,7 +14,17 @@
 @use 'element-plus/theme-chalk/el-notification.css';
 @use 'element-plus/theme-chalk/el-dropdown.css';
 @use 'element-plus/theme-chalk/el-dropdown-item.css';
-@use './index.scss';
+@use 'element-plus/theme-chalk/el-dropdown-menu.css';
+@use 'element-plus/theme-chalk/el-popper.css';
+@use 'element-plus/theme-chalk/el-button-group.css';
+@use 'element-plus/theme-chalk/el-badge.css';
+@use './theme.scss' as *;
+@use './animation.scss';
+
+// Shadow DOM 里 :root 匹配不到元素。让基础变量和弹窗变量跟随宿主一起进入全屏 iframe。
+:host {
+  @extend :root;
+}
 
 @mixin box-modifier {
   box-shadow: 1px 1px 12px rgba(0, 0, 0, 15%);
@@ -478,6 +488,26 @@
   }
 }
 
+.crx-barrage-text {
+  display: flex;
+  align-items: center;
+  color: orange;
+  text-shadow: -1px -1px rgba(#000, 85%), 1px -1px rgba(#000, 85%), -1px 1px rgba(#000, 85%), 1px 1px rgba(#000, 85%);
+}
+
+.crx-barrage-lane {
+  position: relative;
+  height: 0;
+  overflow: visible;
+
+  .crx-barrage-text {
+    position: absolute;
+    left: 0;
+    width: max-content;
+    color: #fff;
+  }
+}
+
 .crx-barrage-scroll {
   position: fixed;
   top: 0;
@@ -621,8 +651,7 @@
   &__hint {
     padding: 9px 10px;
     border-radius: 7px;
-    // 字面量：el-var.css 只被 @use 进全屏 iframe 那个文档，shadow 里没有 --el-color-warning
-    color: #e6a23c;
+    color: var(--el-color-warning);
     background-color: rgba(#e6a23c, 8%);
     font-size: 11px;
     line-height: 1.55;

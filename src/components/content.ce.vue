@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Barrage, EmojiInfo, Episode, Video } from '@/service'
+import type { Barrage, BarrageResponse, EmojiInfo, Episode, Video } from '@/shared/models'
 
 import {
   CloseBold,
@@ -15,22 +15,21 @@ import {
 } from '@element-plus/icons-vue'
 import Danmaku from 'danmaku'
 import { ElMessage, ElNotification } from 'element-plus'
-import elementPlusVars from 'element-plus/theme-chalk/el-var.css?raw'
-import { MessageType } from '@/background'
 import { useCatchMoveMouse } from '@/hooks/useCatchMouseMove'
 import { useDraggableRail } from '@/hooks/useDraggableRail'
 import { useIframeMouseBridge } from '@/hooks/useIframeMouseBridge'
-import { BarrageMode, Platform, resolveManualAddFromDocument } from '@/service'
+import { MessageType } from '@/message-type'
+import { Platform } from '@/shared/models'
 import { contentInjectionKey } from '@/symbol'
+import { createDanmakuComments } from '@/utils/barrage-renderer'
 import {
   BASE_BARRAGE_SPEED,
   DEFAULT_BARRAGE_SETTINGS,
-  estimateBarrageWidth,
   filterBarragesForDisplay,
-  getBarrageLineHeight,
   MIN_BARRAGE_OPACITY,
   normalizeBarrageSettings,
 } from '@/utils/barrage-settings'
+import { resolveManualAddFromDocument } from '@/utils/manual-add'
 import { buildVideoIdentityIndex, getVideoIdentity, hasIdentityOverlap } from '@/utils/video-identity'
 import EpisodeList from './episode-list.vue'
 import VideoList from './video-list.ce.vue'
@@ -40,9 +39,15 @@ const activeMenu = ref(Platform.TENCENT)
 const emojiMap = ref(new Map<Video['id'], EmojiInfo[]>())
 const episodesMap = ref(new Map<number, Episode[]>())
 const selectedVideoId = ref<Video['id']>() // 此为插件内保存的视频id
-const selectedVId = ref<string>('') // 此为视频平台的的视频id
+// 自动模式下返回列表仍可继续播放，浏览中的视频与播放中的视频不是同一个状态。
+const playbackVideoId = ref<number>()
 const selectedEpisode = ref<Episode | null>(null)
-const barragesMap = ref(new Map<string, Barrage[]>())
+const loadingVId = ref<string>()
+// 原始弹幕只整集替换。缓存、每条记录和引擎持有的 DOM 不参与深层响应式跟踪。
+const barragesMap = new Map<number, Map<string, readonly Barrage[]>>()
+const currentBarrages = shallowRef<readonly Barrage[]>([])
+let episodeRequest = 0
+let disposed = false
 
 const videoMap = computed(() => {
   return new Map(videos.value.map(v => [v.id, v]))
@@ -62,40 +67,58 @@ const videoGroup = computed(() => {
 })
 
 const currentEmojiMap = computed(() => {
-  const emojis = emojiMap.value.get(selectedVideoId.value) ?? []
+  const emojis = emojiMap.value.get(playbackVideoId.value) ?? []
 
   return new Map(emojis.map(e => [e.code, e.url]))
 })
 
+let libraryRevision = 0
+
 function getVideos() {
-  return new Promise<Video[]>((resolve) => {
-    chrome.runtime.sendMessage({ type: MessageType.GET_VIDEOS }, (response) => {
-      if (chrome.runtime.lastError || !response?.data) {
-        resolve(videos.value)
-        return
-      }
+  const revision = libraryRevision
+  chrome.runtime.sendMessage({ type: MessageType.GET_VIDEOS }, (response) => {
+    if (chrome.runtime.lastError || disposed || response?.status !== 1 || !Array.isArray(response.data))
+      return
+    // 读取期间收到写入广播，旧快照不能覆盖已提交的修改。
+    if (revision !== libraryRevision) {
+      getVideos()
+      return
+    }
 
-      videos.value = response.data
-      const platforms = Object.keys(videoGroup.value)
-      if (platforms.length && !platforms.includes(String(activeMenu.value)))
-        activeMenu.value = Number.parseInt(platforms[0])
-
-      resolve(videos.value)
-    })
+    videos.value = response.data
+    ensureActiveMenu()
   })
 }
 
-function upsertVideo(video: Video) {
+function ensureActiveMenu() {
+  if (!videoGroup.value[activeMenu.value]?.length && videos.value.length)
+    activeMenu.value = videos.value[0].platform
+}
+
+function upsertVideo(video: Video, renamed = false) {
+  libraryRevision++
   const idx = videos.value.findIndex(v => v.id === video.id)
   if (idx >= 0)
     videos.value.splice(idx, 1, video)
-  else
-    videos.value = [...videos.value, video]
+  else if (!renamed)
+    videos.value.push(video)
 
-  activeMenu.value = video.platform
+  if (!renamed)
+    activeMenu.value = video.platform
 }
 
-getVideos()
+function removeVideo(id: number) {
+  libraryRevision++
+  videos.value = videos.value.filter(video => video.id !== id)
+  if (selectedVideoId.value === id)
+    selectedVideoId.value = undefined
+  if (playbackVideoId.value === id)
+    clearEpisode()
+  episodesMap.value.delete(id)
+  emojiMap.value.delete(id)
+  barragesMap.delete(id)
+  ensureActiveMenu()
+}
 
 /* ==================== 弹幕容器 ==================== */
 let danmaku: Danmaku | null = null
@@ -110,8 +133,9 @@ const isEpisodeOrderDesc = ref(false) // 剧集列表排序，正序/倒序
 const barrageSettings = reactive({ ...DEFAULT_BARRAGE_SETTINGS })
 
 const currentPlatform = computed(() => {
-  if (typeof selectedVideoId.value === 'number')
-    return videoMap.value.get(selectedVideoId.value)?.platform ?? activeMenu.value
+  const id = playbackVideoId.value ?? selectedVideoId.value
+  if (id != null)
+    return videoMap.value.get(id)?.platform ?? activeMenu.value
 
   return activeMenu.value
 })
@@ -126,12 +150,17 @@ const currentPlatformName = computed(() => {
   return names[currentPlatform.value]
 })
 
-// 多出的 1px 用于规避 danmaku 轨道取模时损失最末一行。
+// 只跟踪影响排布的设置；拖动不透明度只更新两个舞台，不重新过滤、排轨或重建实例。
+const barrageLayout = computed(() => {
+  const { speed, displayArea, density, fontSize } = barrageSettings
+  return { speed, displayArea, density, fontSize }
+})
+const barrageOpacity = computed(() => barrageSettings.opacity / 100)
 const barrageContainerStyle = computed(() => ({
+  // 多出的 1px 用于规避 danmaku 轨道取模时损失最末一行。
   height: `calc(${barrageSettings.displayArea}vh + 1px)`,
+  opacity: barrageOpacity.value,
 }))
-
-const barrageLineHeight = computed(() => getBarrageLineHeight(barrageSettings.fontSize))
 
 const displayAreaOptions = [
   { label: '1/8', value: 12.5 },
@@ -212,14 +241,13 @@ const fakeMedia = reactive({
 let rafId: number | null = null
 let lastFrameWall = 0 // performance 时间基准(ms)，0 = 未播种
 let resumeAfterSeek = false
-let loadedVId = '' // 当前弹幕实例装载的是哪个剧集
 const MAX_FRAME_DELTA = 0.25 // s，单帧最大推进量（兜底）
 const STEP_SECONDS = 10
 
 const isPlaying = ref(false) // 用户意图，唯一的播放态来源
 const isSeeking = ref(false) // 是否正在拖动进度条
 const loopEnabled = ref(false) // 循环播放，仅会话内有效
-const playLoading = ref(false) // 弹幕请求中
+const playLoading = computed(() => loadingVId.value != null)
 
 // 全模块唯一的时长来源，单位统一为秒（Episode.duration 是毫秒）
 const totalDuration = computed(() => {
@@ -228,7 +256,7 @@ const totalDuration = computed(() => {
   return ms > 0 ? Math.max(1, Math.round(ms / 1000)) : 0
 })
 
-const canControl = computed(() => isCustomPlay.value && totalDuration.value > 0)
+const canControl = computed(() => isCustomPlay.value && !playLoading.value && totalDuration.value > 0)
 
 const displayMinute = computed(() => Math.floor(fakeMedia.currentTime / 60))
 const displaySecond = computed(() => Math.floor(fakeMedia.currentTime % 60))
@@ -247,6 +275,8 @@ chrome.storage.local.get([
   'episodeOrderDesc',
   'floatBubblePosition',
 ]).then((result) => {
+  if (disposed)
+    return
   if (result.isCustomPlay !== undefined)
     isCustomPlay.value = result.isCustomPlay
 
@@ -259,39 +289,32 @@ chrome.storage.local.get([
   Object.assign(barrageSettings, normalizeBarrageSettings(result.barrageSettings))
   initialized.value = true
 })
-chrome.runtime.onMessage.addListener((request) => {
-  if (request.type === 'popup' && 'isCustomPlay' in request) {
-    setCustomPlay(request.isCustomPlay)
-  }
-})
 
 // 全屏处理
 const isFullscreen = ref(false)
 const { start, close, isMoving } = useCatchMoveMouse()
 const { start: startMouseBridge, stop: stopMouseBridge } = useIframeMouseBridge()
 
-let lastFullscreenEl: Element | null = null
+let uiRoot: HTMLElement | null = null
+let fullscreenFrame: number | undefined
+
+function stopFullscreenEffects() {
+  stopMouseBridge()
+  close()
+  if (fullscreenFrame !== undefined) {
+    cancelAnimationFrame(fullscreenFrame)
+    fullscreenFrame = undefined
+  }
+}
 
 function canHostChildren(el: Element) {
   return !(el instanceof HTMLMediaElement)
 }
 
-document.addEventListener('fullscreenchange', () => {
-  // 先无条件拆桥：下面每个早退分支（dialog/root 未就绪、拿不到 contentDocument）
-  // 与退出全屏分支都不会再把它装回来。桥若留在 iframe 文档上，退出全屏后仍会把
-  // iframe 坐标系里的事件投给顶层 window，让已经搬回顶层的滑块按错坐标算 diff。
-  stopMouseBridge()
-
-  let root: HTMLElement | null | undefined
-
-  if (lastFullscreenEl && lastFullscreenEl.tagName === 'IFRAME') {
-    const iframeDoc = (lastFullscreenEl as HTMLIFrameElement).contentDocument
-    root = iframeDoc?.body.querySelector('#crx-root')
-  }
-  else {
-    root = document.querySelector('#crx-root') as HTMLElement
-  }
-
+function handleFullscreenChange() {
+  // 每次切换先拆掉旧文档上的桥和监听，所有早退路径也要执行。
+  stopFullscreenEffects()
+  const root = uiRoot
   if (!dialog.value || !root)
     return
 
@@ -301,17 +324,13 @@ document.addEventListener('fullscreenchange', () => {
     if (fullscreenElement.tagName === 'IFRAME') {
       const iframeDoc = (fullscreenElement as HTMLIFrameElement).contentDocument
 
-      if (!iframeDoc) {
+      if (!iframeDoc?.body) {
+        dialog.value.showPopover()
         return
       }
 
-      // 插入element-plus样式
-      const iframeStyle = iframeDoc.createElement('style')
-      iframeStyle.textContent = elementPlusVars
-      iframeDoc.head.appendChild(iframeStyle)
-
       // 插入插件元素
-      iframeDoc?.body.append(root)
+      iframeDoc.body.append(root)
       const video = iframeDoc.querySelector('video')
       video && start(video)
       // 替 element-plus 把 iframe 里的鼠标事件转投到顶层 window，见 useIframeMouseBridge
@@ -326,25 +345,23 @@ document.addEventListener('fullscreenchange', () => {
     }
 
     isFullscreen.value = true
-    lastFullscreenEl = fullscreenElement
   }
   else {
     isFullscreen.value = false
     document.body.appendChild(root)
-    lastFullscreenEl = null
-    close()
   }
 
   if (dialog.value.matches(':popover-open'))
     dialog.value.hidePopover()
 
   dialog.value.showPopover()
-  requestAnimationFrame(() => {
+  fullscreenFrame = requestAnimationFrame(() => {
+    fullscreenFrame = undefined
     rebuildDanmakuForSettings()
     // 悬浮条刚被搬进/搬出 iframe，视口尺寸要等一次重排后才准
     refreshPanelAbove()
   })
-})
+}
 
 // 修复全屏下弹幕 canvas 被视频覆盖：鼠标恢复移动时强制 resize 刷新合成层
 watch(isMoving, (moving) => {
@@ -354,104 +371,23 @@ watch(isMoving, (moving) => {
   }
 })
 
-const barrageFilterGroup = computed(() => {
-  const stageWidth = scrollBarrageEl.value?.clientWidth || window.innerWidth + 150
-  const stageHeight = scrollBarrageEl.value?.clientHeight
-    || window.innerHeight * barrageSettings.displayArea / 100 + 1
-
-  return filterBarragesForDisplay(
-    barragesMap.value.get(selectedVId.value),
-    currentPlatform.value,
-    barrageSettings,
-    stageWidth,
-    stageHeight,
-  )
-})
-
-// 滚动弹幕
-const scrollComments = computed(() => {
-  return barrageFilterGroup.value[0].map(item => ({
-    time: Number(item.offset) / 1000,
-    render: () => {
-      const { content } = item
-      const itemEl = document.createElement('div')
-      const contentEl = document.createElement('div')
-
-      contentEl.innerHTML = content.replace(/\[.*?\]/g, (match) => {
-        if (!match)
-          return ''
-
-        const emoji = currentEmojiMap.value.get(match)
-
-        return emoji
-          ? `<img src="${emoji}" style="width: 1.2em; height: 1.2em; vertical-align: middle; margin-left: 5px" />`
-          : match
-      })
-
-      // 外层仅向 danmaku 提供宽度，保持 0 高度，纵向轨道由内部元素控制。
-      itemEl.style.position = 'relative'
-      itemEl.style.width = `${estimateBarrageWidth(content, barrageSettings.fontSize)}px`
-      itemEl.style.height = '0'
-      itemEl.style.overflow = 'visible'
-
-      contentEl.style.position = 'absolute'
-      contentEl.style.top = `${item.lane * barrageLineHeight.value}px`
-      contentEl.style.left = '0'
-      contentEl.style.display = 'flex'
-      contentEl.style.alignItems = 'center'
-      contentEl.style.width = 'max-content'
-      contentEl.style.height = `${barrageLineHeight.value}px`
-      contentEl.style.lineHeight = `${barrageLineHeight.value}px`
-      contentEl.style.fontSize = `${barrageSettings.fontSize}px`
-      contentEl.style.color = '#fff'
-      contentEl.style.opacity = `${barrageSettings.opacity / 100}`
-      contentEl.style.textShadow = '-1px -1px rgba(0, 0, 0, 85%), 1px -1px rgba(0, 0, 0, 85%), -1px 1px rgba(0, 0, 0, 85%), 1px 1px rgba(0, 0, 0, 85%)'
-      itemEl.appendChild(contentEl)
-      return itemEl
-    },
-  }))
-})
-
-// 特殊弹幕
-const specialComments = computed(() => {
-  return barrageFilterGroup.value[1].map((item) => {
-    const mode = item.mode === BarrageMode.TOP ? 'top' : 'bottom'
-
-    return {
-      mode,
-      time: Number(item.offset) / 1000,
-      render: () => {
-        const { content } = item
-        const itemEl = document.createElement('div')
-
-        itemEl.innerHTML = content.replace(/\[.*?\]/g, (match) => {
-          if (!match)
-            return ''
-
-          const emoji = currentEmojiMap.value.get(match)
-
-          return emoji
-            ? `<img src="${emoji}" style="width: 1.2em; height: 1.2em; vertical-align: middle; margin-left: 5px" />`
-            : match
-        })
-
-        itemEl.style.display = 'flex'
-        itemEl.style.alignItems = 'center'
-        itemEl.style.fontSize = `${barrageSettings.fontSize}px`
-        itemEl.style.lineHeight = `${barrageLineHeight.value}px`
-        itemEl.style.color = 'orange'
-        itemEl.style.opacity = `${barrageSettings.opacity / 100}`
-        itemEl.style.textShadow = '-1px -1px rgba(0, 0, 0, 85%), 1px -1px rgba(0, 0, 0, 85%), -1px 1px rgba(0, 0, 0, 85%), 1px 1px rgba(0, 0, 0, 85%)'
-        return itemEl
-      },
-    }
-  })
-})
+// DOM 尺寸不是响应式依赖。每次创建实例前读取实际舞台，避免复用上一次布局的轨道。
+const stageWidth = ref(0)
+const stageHeight = ref(0)
+const barrageFilterGroup = computed(() => filterBarragesForDisplay(
+  currentBarrages.value,
+  currentPlatform.value,
+  barrageLayout.value,
+  stageWidth.value,
+  stageHeight.value,
+))
 
 function initDanmaku() {
   if (!scrollBarrageEl.value || !specialBarrageEl.value || danmaku)
     return
 
+  stageWidth.value = scrollBarrageEl.value.clientWidth
+  stageHeight.value = scrollBarrageEl.value.clientHeight
   let media: HTMLMediaElement | undefined | null
 
   if (!isCustomPlay.value) {
@@ -482,7 +418,7 @@ function initDanmaku() {
 
   if (!media) {
     media = fakeMedia as unknown as HTMLMediaElement
-    // 直接赋值而非 setCustomPlay：后者会递归调用 enterCustomPlay
+    // 仅本页降级，不能经 setCustomPlay 持久化或递归初始化。
     isCustomPlay.value = true
   }
 
@@ -491,21 +427,26 @@ function initDanmaku() {
   // 唯一写点，必须在构造之前：库据 media.paused 决定是否自动 seek + 开播
   fakeMedia.paused = !isPlaying.value
 
+  // 库会在 comment 上保存节点和位置，每个实例独占一份，不在 computed 中缓存它们。
+  const { scroll, special } = createDanmakuComments(
+    barrageFilterGroup.value,
+    barrageLayout.value.fontSize,
+    () => currentEmojiMap.value,
+  )
   danmaku = new Danmaku({
     media,
     container: scrollBarrageEl.value,
     speed: BASE_BARRAGE_SPEED * barrageSettings.speed,
-    comments: scrollComments.value,
+    comments: scroll,
   })
 
   specialDanmaku = new Danmaku({
     container: specialBarrageEl.value,
     media,
     speed: 500,
-    comments: specialComments.value,
+    comments: special,
   })
 
-  loadedVId = selectedVId.value
   dialog.value?.showPopover()
   danmaku.resize()
 }
@@ -516,13 +457,14 @@ function destroyInstances() {
   danmaku = null
   specialDanmaku?.destroy()
   specialDanmaku = null
-  loadedVId = ''
 }
 
 /** 完全停止：停表 + 暂停态 + 销毁实例 + 可选复位时间 */
 function destroyDanmaku(resetTime = true) {
   stopTimeDriver()
   isPlaying.value = false
+  isSeeking.value = false
+  resumeAfterSeek = false
   destroyInstances()
 
   if (resetTime)
@@ -640,25 +582,7 @@ function rebuildDanmakuForSettings() {
   initDanmaku()
 }
 
-/**
- * 非自定义播放模式下弹幕准备
- */
-function handleReadyPlay() {
-  stopTimeDriver()
-  isPlaying.value = false
-
-  if (isCustomPlay.value)
-    fakeMedia.currentTime = 0 // 自定义模式：加载/切集后停在 0:00
-
-  destroyInstances()
-  initDanmaku()
-}
-
 /* ==================== 自定义播放控制 ==================== */
-
-function hasLoadedCurrent() {
-  return danmaku !== null && selectedVId.value !== '' && loadedVId === selectedVId.value
-}
 
 function handlePlayToggle() {
   if (isPlaying.value) {
@@ -672,11 +596,6 @@ function handlePlayToggle() {
   // 停在结尾时按播放：从头开始
   if (fakeMedia.currentTime >= totalDuration.value)
     applySeek(0)
-
-  if (!hasLoadedCurrent()) {
-    void prepareBarrages().then(() => applyPlayState(true))
-    return
-  }
 
   applyPlayState(true)
 }
@@ -731,50 +650,62 @@ function handleSecondChange(val?: number) {
 
 /* ==================== 弹幕加载 ==================== */
 
-/**
- * 拉取（或命中 barragesMap 缓存）当前剧集的弹幕，写入 barragesMap / selectedVId。
- * 不创建实例、不改变播放状态、不触碰 currentTime。
- * @returns 是否拿到了可用于渲染的数据
- */
-function loadEpisodeBarrages(): Promise<boolean> {
-  const episode = selectedEpisode.value
-  const videoId = selectedVideoId.value
-  const video = videoId != null ? videoMap.value.get(videoId) : undefined
-
-  if (!episode || !video)
-    return Promise.resolve(false)
-
-  const { vid, duration } = episode // duration 是毫秒，fetcher 按毫秒分段
-
-  if (barragesMap.value.has(vid)) {
-    selectedVId.value = vid
-    return Promise.resolve(true)
-  }
-
-  playLoading.value = true
-
-  return new Promise<boolean>((resolve) => {
-    chrome.runtime.sendMessage(
-      {
-        type: MessageType.GET_BARRAGES,
-        params: { vid, duration, platform: video.platform, filter: true },
-      },
-      (response) => {
-        barragesMap.value.set(vid, response?.data ?? [])
-        selectedVId.value = vid
-        playLoading.value = false
-        resolve(true)
-      },
-    )
-  })
+function clearEpisode() {
+  episodeRequest++
+  destroyDanmaku()
+  loadingVId.value = undefined
+  selectedEpisode.value = null
+  playbackVideoId.value = undefined
+  currentBarrages.value = []
 }
 
-/** 确保当前剧集的实例就绪。停在当前 currentTime，不改变播放态。 */
-async function prepareBarrages() {
-  if (!await loadEpisodeBarrages())
+async function selectEpisode(episode: Episode) {
+  const id = selectedVideoId.value
+  if (id == null)
+    return
+  const video = videoMap.value.get(id)
+  if (!video || disposed)
     return
 
-  destroyInstances()
+  clearEpisode()
+  const request = episodeRequest
+  const { vid, duration } = episode
+  playbackVideoId.value = id
+  selectedEpisode.value = episode
+  const cache = barragesMap.get(id) ?? new Map<string, readonly Barrage[]>()
+  let data = cache.get(vid)
+  if (!data) {
+    loadingVId.value = vid
+    let response: BarrageResponse | undefined
+    try {
+      response = await chrome.runtime.sendMessage({
+        type: MessageType.GET_BARRAGES,
+        params: { vid, duration, platform: video.platform },
+      })
+    }
+    catch {
+      // 消息通道断开与抓取失败一样可重试，过期请求不提示。
+    }
+    if (request !== episodeRequest)
+      return
+
+    loadingVId.value = undefined
+    if (response?.status !== 1 || !Array.isArray(response.data)) {
+      clearEpisode()
+      ElMessage.error({ message: '弹幕获取失败，请重新选择本集重试', appendTo: dialog.value })
+      return
+    }
+    data = response.data
+    if (response.partial) {
+      ElMessage.warning({ message: '部分弹幕未能加载，重新选择本集可重试', appendTo: dialog.value })
+    }
+    else {
+      cache.set(vid, data)
+      barragesMap.set(id, cache)
+    }
+  }
+
+  currentBarrages.value = data
   initDanmaku()
 }
 
@@ -788,28 +719,10 @@ function setCustomPlay(custom: boolean) {
   isCustomPlay.value = custom
   chrome.storage.local.set({ isCustomPlay: custom })
 
-  if (custom)
-    enterCustomPlay()
-  else
-    enterAutoPlay()
-}
-
-/** 切到自定义：停在 0:00 暂停，自动加载当前剧集弹幕 */
-function enterCustomPlay() {
-  stopTimeDriver()
-  isPlaying.value = false
-  fakeMedia.currentTime = 0
-  destroyInstances()
-  void prepareBarrages() // 命中 barragesMap 缓存时不发请求
-}
-
-/** 切回自动：交还给页面 <video>（找不到会再次自动降级回自定义） */
-function enterAutoPlay() {
-  stopTimeDriver()
-  isPlaying.value = false
-  fakeMedia.currentTime = 0
-  destroyInstances()
-  initDanmaku()
+  destroyDanmaku()
+  // 加载中只更新模式。唯一的选集请求完成时会按最新模式初始化，不再并发加载同一集。
+  if (!playLoading.value && (!custom || selectedEpisode.value))
+    initDanmaku()
 }
 
 /* ==================== 选项面板 ==================== */
@@ -908,16 +821,23 @@ function refreshPanelAbove() {
   panelAbove.value = bottom + PANEL_OFFSET + PANEL_HEIGHT + PANEL_MARGIN > clientHeight
 }
 
-function handleBarrageSettingChange() {
+function saveBarrageSettings() {
   const normalized = normalizeBarrageSettings(barrageSettings)
   Object.assign(barrageSettings, normalized)
-  chrome.storage.local.set({ barrageSettings: { ...normalized } })
+  chrome.storage.local.set({ barrageSettings: normalized })
+}
+
+function handleBarrageSettingChange() {
+  saveBarrageSettings()
   nextTick(rebuildDanmakuForSettings)
 }
 
 function resetBarrageSettings() {
+  const previousLayout = barrageLayout.value
   Object.assign(barrageSettings, DEFAULT_BARRAGE_SETTINGS)
-  handleBarrageSettingChange()
+  saveBarrageSettings()
+  if (previousLayout !== barrageLayout.value)
+    nextTick(rebuildDanmakuForSettings)
 }
 
 function togglePlayMode() {
@@ -925,7 +845,7 @@ function togglePlayMode() {
 }
 
 function handleBubbleMouseenter() {
-  if (isDraggingBubble.value)
+  if (isDraggingBubble.value || bubbleTimeout !== null)
     return
 
   bubbleTimeout = setTimeout(() => {
@@ -935,7 +855,7 @@ function handleBubbleMouseenter() {
 }
 
 function handleBubbleMouseleave() {
-  if (bubbleTimeout) {
+  if (bubbleTimeout !== null) {
     clearTimeout(bubbleTimeout)
     bubbleTimeout = null
   }
@@ -952,12 +872,16 @@ watch(isDraggingBubble, (dragging) => {
 let viewportResizeTimer: number | null = null
 
 function handleViewportResize() {
+  if (disposed)
+    return
   if (viewportResizeTimer !== null)
     clearTimeout(viewportResizeTimer)
 
   viewportResizeTimer = window.setTimeout(() => {
     viewportResizeTimer = null
-    rebuildDanmakuForSettings()
+    const stage = scrollBarrageEl.value
+    if (stage && (stage.clientWidth !== stageWidth.value || stage.clientHeight !== stageHeight.value))
+      rebuildDanmakuForSettings()
     refreshPanelAbove()
   }, 150)
 }
@@ -987,12 +911,11 @@ function saveVideo() {
   }, (response) => {
     const appendTo = dialog.value
 
-    if (response.data) {
+    const failed = chrome.runtime.lastError || response?.status !== 1 || !response.data
+    if (disposed)
+      return
+    if (!failed) {
       upsertVideo(response.data)
-      chrome.runtime.sendMessage({
-        type: MessageType.SYNC_CONTENT_DATA,
-        video: response.data,
-      })
 
       ElMessage({
         type: 'success',
@@ -1016,7 +939,22 @@ function saveVideo() {
  * popup 点「添加当前页面」时走到这里：参数解析必须发生在页面里（爱奇艺要读 DOM），
  * 解析成功才弹确认框，失败则把原因回给 popup 显示。解析是同步的，不需要 return true。
  */
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+const handleMessage: Parameters<typeof chrome.runtime.onMessage.addListener>[0] = (message, _sender, sendResponse) => {
+  if (message.type === 'popup' && 'isCustomPlay' in message) {
+    setCustomPlay(message.isCustomPlay)
+    return
+  }
+
+  if (message.type === MessageType.SYNC_CONTENT_DATA) {
+    if (typeof message.deletedId === 'number')
+      removeVideo(message.deletedId)
+    else if (message.video?.id != null)
+      upsertVideo(message.video, message.renamed)
+    else
+      getVideos()
+    return
+  }
+
   if (message.type !== MessageType.OPEN_ADD_PANEL)
     return
 
@@ -1033,58 +971,57 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   showAddPanel.value = true
 
   sendResponse({ status: 1 })
-})
+}
 
-// 同步数据（popup 添加后会带上 video，优先本地插入，避免只刷新看不到）
-chrome.runtime.onMessage.addListener((message) => {
-  if (message.type !== MessageType.SYNC_CONTENT_DATA)
-    return
-
-  if (message.video?.id != null)
-    upsertVideo(message.video as Video)
-  else
-    getVideos()
-})
-
-// 返回视频列表：自定义模式下清理播放态与残留的剧集信息
 watch(selectedVideoId, (id) => {
-  if (id !== undefined || !isCustomPlay.value)
-    return
+  // 自动模式允许浏览别的剧，但已离开的列表不能再提交未完成的选集请求。
+  if (id == null && (isCustomPlay.value || playLoading.value))
+    clearEpisode()
+}, { flush: 'sync' })
 
-  stopTimeDriver()
-  isPlaying.value = false
-  destroyInstances()
-  fakeMedia.currentTime = 0
-  selectedEpisode.value = null
-  selectedVId.value = ''
-})
+const stageObserver = new ResizeObserver(handleViewportResize)
 
 onMounted(() => {
+  // 只记录本实例的宿主，避免命中页面中恰好同名的元素。
+  const shadow = dialog.value?.getRootNode() as ShadowRoot | undefined
+  uiRoot = shadow?.host.parentElement ?? null
+  chrome.runtime.onMessage.addListener(handleMessage)
+  document.addEventListener('fullscreenchange', handleFullscreenChange)
   window.addEventListener('resize', handleViewportResize)
   document.addEventListener('visibilitychange', handleVisibilityChange)
-  dialog.value?.showPopover()
+  getVideos()
+  if (scrollBarrageEl.value)
+    stageObserver.observe(scrollBarrageEl.value)
+  if (document.fullscreenElement)
+    handleFullscreenChange()
+  else
+    dialog.value?.showPopover()
 })
 
 onBeforeUnmount(() => {
+  disposed = true
+  chrome.runtime.onMessage.removeListener(handleMessage)
+  document.removeEventListener('fullscreenchange', handleFullscreenChange)
   window.removeEventListener('resize', handleViewportResize)
   document.removeEventListener('visibilitychange', handleVisibilityChange)
+  stageObserver.disconnect()
   stopRailDrag()
-  stopMouseBridge()
-  stopTimeDriver()
-  destroyInstances()
+  stopFullscreenEffects()
+  handleBubbleMouseleave()
+  clearEpisode()
+  if (isFullscreen.value && uiRoot && uiRoot.parentElement !== document.body)
+    document.body.appendChild(uiRoot)
   if (viewportResizeTimer !== null)
     clearTimeout(viewportResizeTimer)
 })
 
 provide(contentInjectionKey, {
-  barragesMap,
   videos,
-  selectedVId,
   selectedVideoId,
   episodesMap,
   videoGroup,
   videoMap,
-  selectedEpisode,
+  selectedEpisode: computed(() => playbackVideoId.value === selectedVideoId.value ? selectedEpisode.value : null),
   isCustomPlay,
   isEpisodeOrderDesc,
   emojiMap,
@@ -1183,10 +1120,16 @@ provide(contentInjectionKey, {
                 "
                 mode="out-in"
               >
-                <VideoList v-if="!selectedVideoId" v-model:active="activeMenu" />
+                <VideoList
+                  v-if="!selectedVideoId"
+                  v-model:active="activeMenu"
+                  @deleted="removeVideo"
+                  @renamed="upsertVideo($event, true)"
+                />
                 <EpisodeList
                   v-else
-                  @ready-play="handleReadyPlay"
+                  :loading-v-id="loadingVId"
+                  @select="selectEpisode"
                 />
               </Transition>
             </div>
@@ -1336,7 +1279,7 @@ provide(contentInjectionKey, {
                   :max="100"
                   :step="5"
                   :show-tooltip="false"
-                  @change="handleBarrageSettingChange"
+                  @change="saveBarrageSettings"
                 />
                 <div :class="`${prefix}-settings__scale`">
                   <span>透明</span>
@@ -1392,9 +1335,10 @@ provide(contentInjectionKey, {
       </div>
     </Transition>
     <div ref="scrollBarrageEl" class="crx-barrage-scroll" :style="barrageContainerStyle" />
-    <div ref="specialBarrageEl" class="crx-barrage-custom" />
+    <div ref="specialBarrageEl" class="crx-barrage-custom" :style="{ opacity: barrageOpacity }" />
     <el-dialog
       v-model="showAddPanel"
+      :lock-scroll="false"
       title="添加视频"
       width="500"
       align-center

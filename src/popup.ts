@@ -1,6 +1,6 @@
 import { createApp } from 'vue'
 import popup from './components/popup.vue'
 
-import './style/index.scss'
+import './style/popup.scss'
 
 createApp(popup).mount('#app')

@@ -37,10 +37,12 @@ export default defineConfig({
     }),
     crx({ manifest }),
     Icons({ autoInstall: true }),
+    // 两个入口共享 JS 分块。组件自动引入的 CSS 会被 CRX 一并注入宿主页面，
+    // 所以两个 resolver 都只引入 JS，样式由 popup.scss 和 content.ce.scss 单独管理。
     AutoImport({
       imports: ['vue'],
       resolvers: [
-        ElementPlusResolver(),
+        ElementPlusResolver({ importStyle: false }),
         IconsResolver({ prefix: 'Icon' }),
       ],
       dts: resolve(__dirname, 'src', 'types/auto-imports.d.ts'),
@@ -48,7 +50,7 @@ export default defineConfig({
     Components({
       resolvers: [
         IconsResolver({ enabledCollections: ['ep'] }),
-        ElementPlusResolver(),
+        ElementPlusResolver({ importStyle: false }),
       ],
       dts: resolve(__dirname, 'src', 'types/components.d.ts'),
     }),

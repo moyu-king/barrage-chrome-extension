@@ -1,12 +1,6 @@
-import type { BaseResponse, Platform, Video } from './base'
+import type { BaseResponse, Video, VideoCreateOpt } from '@/shared/models'
 
 import { getDB } from './base'
-
-export interface VideoCreateOpt {
-  name: string
-  params: Record<string, any>
-  platform: Platform
-}
 
 /**
  * 获取全部的视频参数
@@ -65,7 +59,7 @@ export async function deleteVideo(id: number) {
 
   try {
     const db = await getDB()
-    db.delete('videos', id)
+    await db.delete('videos', id)
   }
   catch (e) {
     resp.status = 0
@@ -85,16 +79,15 @@ export async function updateVideo(id: number, data: Partial<VideoCreateOpt>) {
 
   try {
     const db = await getDB()
-    const video = await db.get('videos', id)
-
-    if (video) {
-      await db.put('videos', { ...video, ...data })
-    }
-    else {
+    // 读和写在同一事务中，避免另一个标签页删除后又被旧的重命名写回。
+    const tx = db.transaction('videos', 'readwrite')
+    const video = await tx.store.get(id)
+    if (!video)
       throw new Error('未找到视频！')
-    }
 
-    resp.data = { ...video, ...data }
+    const updated = { ...video, ...data, id }
+    await Promise.all([tx.store.put(updated), tx.done])
+    resp.data = updated
   }
   catch (e) {
     resp.status = 0

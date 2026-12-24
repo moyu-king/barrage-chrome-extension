@@ -1,5 +1,5 @@
-import { Platform } from './base'
-import { extractTvidFromUrl } from './search'
+import { Platform } from '@/shared/models'
+import { extractTvidFromUrl } from '@/shared/search'
 
 /**
  * 支持「手动添加当前页面」的网址（顺序敏感，先命中先返回）。

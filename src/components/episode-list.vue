@@ -1,27 +1,24 @@
 <script setup lang="ts">
 import type { ScrollbarInstance } from 'element-plus'
-import type { Episode } from '@/service'
+import type { Episode } from '@/shared/models'
 
 import { ArrowLeftBold, Sort } from '@element-plus/icons-vue'
-import { MessageType } from '@/background'
 import { contentInjectionKey } from '@/symbol'
 import ScrollLabel from './scroll-label.ce.vue'
 
-const emits = defineEmits(['readyPlay'])
+defineProps<{ loadingVId?: string }>()
+const emit = defineEmits<{ select: [episode: Episode] }>()
 const attrs = useAttrs()
 
 const {
-  barragesMap,
   selectedEpisode,
   selectedVideoId,
-  selectedVId,
   episodesMap,
   videoMap,
   isEpisodeOrderDesc,
 } = inject(contentInjectionKey)!
 
 const prefix = 'crx-episode'
-const loadingSet = ref(new Set())
 const scrollbarRef = ref<ScrollbarInstance>()
 
 const episodes = computed(() => {
@@ -74,43 +71,6 @@ const videoName = computed(() => {
   return video?.name ?? '???'
 })
 
-function selectEpisode(episode: Episode) {
-  selectedEpisode.value = episode
-
-  // 自动与自定义模式都要加载：自定义模式靠它加载弹幕并停在 0:00
-  if (selectedEpisode.value && selectedVideoId.value) {
-    const { vid, duration } = selectedEpisode.value
-    const video = videoMap.value.get(selectedVideoId.value)
-
-    if (!video) {
-      return
-    }
-
-    // 命中缓存则跳过网络请求，直接让宿主重建实例
-    if (barragesMap.value.has(vid)) {
-      selectedVId.value = vid
-      emits('readyPlay')
-      return
-    }
-
-    loadingSet.value.add(vid)
-
-    chrome.runtime.sendMessage(
-      {
-        type: MessageType.GET_BARRAGES,
-        params: { vid, duration, platform: video.platform, filter: true },
-      },
-      (response) => {
-        selectedVideoId.value = video.id
-        selectedVId.value = vid
-        barragesMap.value.set(vid, response.data)
-        emits('readyPlay')
-        loadingSet.value.delete(vid)
-      },
-    )
-  }
-}
-
 function backVideoList() {
   selectedVideoId.value = undefined
 }
@@ -123,7 +83,7 @@ function toggleEpisodeOrder() {
 
 function getEpisodeTitle(episode: Episode) {
   const { union_title, title, duration } = episode
-  return Number(duration) < 60 * 1000 * 3 ? union_title : title // 小于3分钟视为预告片
+  return Number(duration) < 60 * 1000 * 3 && union_title ? union_title : title // 小于3分钟视为预告片
 }
 
 function episodeItemClass(episode: Episode) {
@@ -160,15 +120,15 @@ function episodeItemClass(episode: Episode) {
           <el-button
             v-for="episode in group.items"
             :key="episode.vid"
-            :loading="loadingSet.has(episode.vid)"
+            :loading="loadingVId === episode.vid"
             :type="selectedEpisode?.vid === episode.vid ? 'primary' : undefined"
             :title="getEpisodeTitle(episode)"
             :class="episodeItemClass(episode)"
             class="episode-item"
-            @click="selectEpisode(episode)"
+            @click="emit('select', episode)"
           >
             <ScrollLabel
-              v-if="!loadingSet.has(episode.vid)"
+              v-if="loadingVId !== episode.vid"
               :content="getEpisodeTitle(episode)"
               style="text-align: center;"
             />

@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import type { Video } from '@/service'
+import type { Video } from '@/shared/models'
 
 import { ElMessage } from 'element-plus'
-import { MessageType } from '@/background'
-import { Platform } from '@/service'
+import { MessageType } from '@/message-type'
+import { Platform } from '@/shared/models'
 import { contentInjectionKey } from '@/symbol'
 import ContextMenu from './context-menu.ce.vue'
 import ScrollLabel from './scroll-label.ce.vue'
 
+const emit = defineEmits<{ deleted: [id: number], renamed: [video: Video] }>()
 const activeMenu = defineModel<Platform>('active', { default: Platform.TENCENT })
 
 const platformToName = {
@@ -17,7 +18,7 @@ const platformToName = {
 }
 
 const {
-  videos,
+  videoMap,
   videoGroup,
   episodesMap,
   selectedVideoId,
@@ -26,7 +27,8 @@ const {
 } = inject(contentInjectionKey)!
 
 const prefix = 'crx-video-list'
-const loadingId = ref()
+const loadingId = ref<number>()
+let selectionSeq = 0
 const renameId = ref<Video['id'] | null>()
 const videoName = ref('')
 
@@ -39,18 +41,6 @@ const platformMenus = computed(() => {
 const currMenuVideos = computed(() => {
   return videoGroup.value[activeMenu.value] ?? []
 })
-const videoMap = computed(() => {
-  const map = new Map<Video['id'], Video>()
-
-  videos.value.forEach((v) => {
-    if (map.has(v.id))
-      return
-
-    map.set(v.id, v)
-  })
-
-  return map
-})
 
 watch(renameId, (val) => {
   if (!val) {
@@ -61,38 +51,56 @@ watch(renameId, (val) => {
   }
 })
 
-async function selectVideo(vid: number) {
-  if (!vid) {
+function cancelSelection() {
+  selectionSeq++
+  loadingId.value = undefined
+}
+
+watch(activeMenu, cancelSelection, { flush: 'sync' })
+onBeforeUnmount(cancelSelection)
+
+function selectVideo(id: number) {
+  const video = videoMap.value.get(id)
+  if (!video)
     return
-  }
 
-  loadingId.value = vid
+  const seq = ++selectionSeq
+  loadingId.value = id
+  chrome.runtime.sendMessage({ type: MessageType.GET_EPISODES, id }, (response) => {
+    const failed = chrome.runtime.lastError || response?.status !== 1 || !Array.isArray(response.data)
+    if (seq !== selectionSeq)
+      return
 
-  chrome.runtime.sendMessage({
-    type: MessageType.GET_EPISODES,
-    id: vid,
-  }, (response) => {
-    episodesMap.value.set(vid, response.data)
     loadingId.value = undefined
-    selectedVideoId.value = vid
+    if (!videoMap.value.has(id))
+      return
+    if (failed || !response.data.length) {
+      ElMessage.error({ message: '未能获取剧集，请重试', appendTo: dialogEl.value })
+      return
+    }
+
+    episodesMap.value.set(id, response.data)
+    selectedVideoId.value = id
   })
 
-  chrome.runtime.sendMessage({
-    type: MessageType.GET_VIDEO_EMOJI,
-    id: vid,
-  }, (response) => {
-    emojiMap.value.set(vid, response.data)
-  })
+  if (video.platform === Platform.TENCENT) {
+    chrome.runtime.sendMessage({ type: MessageType.GET_VIDEO_EMOJI, id }, (response) => {
+      // 进入剧集列表会卸载本组件；表情只按视频 ID 写缓存，不切换当前选择。
+      if (!chrome.runtime.lastError && response?.status === 1 && videoMap.value.has(id))
+        emojiMap.value.set(id, response.data ?? [])
+    })
+  }
 }
 
 function handleDelete(id: number) {
-  chrome.runtime.sendMessage({
-    type: MessageType.DELETE_VIDEO,
-    id,
-  }, (response) => {
-    if (response) {
-      videos.value = videos.value.filter(v => v.id !== id)
+  chrome.runtime.sendMessage({ type: MessageType.DELETE_VIDEO, id }, (response) => {
+    if (chrome.runtime.lastError || response?.status !== 1 || response.data !== true) {
+      if (dialogEl.value)
+        ElMessage.error({ message: '删除失败，请重试', appendTo: dialogEl.value })
+      return
     }
+
+    emit('deleted', id)
   })
 }
 
@@ -119,11 +127,9 @@ function handleRename() {
   chrome.runtime.sendMessage({
     type: MessageType.UPDATE_VIDEO,
     id: renameId.value,
-    data: { ...video, name: videoName.value },
+    data: { name: videoName.value },
   }, (response) => {
-    const { data } = response
-
-    if (!data) {
+    if (chrome.runtime.lastError || response?.status !== 1 || !response.data) {
       return ElMessage({
         type: 'error',
         message: '重命名失败！',
@@ -131,9 +137,9 @@ function handleRename() {
       })
     }
 
-    videos.value = videos.value.filter(v => v.id !== data.id)
-    videos.value.push(data)
-    renameId.value = null
+    emit('renamed', response.data)
+    if (renameId.value === video.id)
+      renameId.value = null
   })
 }
 </script>

@@ -1,13 +1,6 @@
-import type { BaseResponse } from './base'
-import { getDB, instance, Platform } from './base'
-
-export interface Episode {
-  vid: string
-  union_title: string
-  title: string
-  duration: number
-  season: string
-}
+import type { BaseResponse, Episode } from '@/shared/models'
+import { Platform } from '@/shared/models'
+import { getDB, instance } from './base'
 
 const platformToRequest = {
   [Platform.BILIBILI]: getBiliBiliEpisodes,
@@ -49,8 +42,8 @@ export async function getBiliBiliEpisodes(params: Record<string, any>): Promise<
     const episodes = response.result.episodes as Record<string, any>[]
 
     return episodes.map(e => ({
-      vid: e.cid,
-      duration: e.duration,
+      vid: String(e.cid ?? ''),
+      duration: Number(e.duration),
       season: '',
       title: e.title,
       union_title: e.show_title,

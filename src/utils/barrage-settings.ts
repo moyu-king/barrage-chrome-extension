@@ -1,9 +1,10 @@
-import type { Barrage } from '@/service'
+import type { Barrage } from '@/shared/models'
 
-import { BarrageMode, Platform } from '@/service'
+import { BarrageMode, Platform } from '@/shared/models'
 
 export interface DisplayBarrage extends Barrage {
   lane: number
+  width: number
 }
 
 export interface BarragePlaybackSettings {
@@ -14,6 +15,8 @@ export interface BarragePlaybackSettings {
   /** 弹幕不透明度，百分比（10 ~ 100） */
   opacity: number
 }
+
+export type BarrageLayoutSettings = Omit<BarragePlaybackSettings, 'opacity'>
 
 export const DEFAULT_BARRAGE_SETTINGS: BarragePlaybackSettings = {
   speed: 1,
@@ -122,7 +125,7 @@ export function estimateBarrageWidth(content: string, fontSize: number) {
   const scale = fontSize / DEFAULT_BARRAGE_SETTINGS.fontSize
   let width = 20 * scale
 
-  for (const char of Array.from(content)) {
+  for (const char of content) {
     const code = char.codePointAt(0) ?? 0
     const isWide = code > 0x2E7F || char === '[' || char === ']'
     width += (isWide ? 17 : 9) * scale
@@ -272,16 +275,16 @@ function selectNonOverlappingScrollBarrages(
     secondCounts.set(second, secondCount + 1)
     timestampCounts.set(item.offset, timestampCount + 1)
     lastAcceptedOffset = item.offset
-    result.push({ ...item, lane: laneIndex })
+    result.push({ ...item, lane: laneIndex, width: current.width })
   }
 
   return result
 }
 
 export function filterBarragesForDisplay(
-  barrages: Barrage[] | undefined,
+  barrages: readonly Barrage[] | undefined,
   platform: Platform,
-  settings: BarragePlaybackSettings,
+  settings: BarrageLayoutSettings,
   stageWidth: number,
   stageHeight: number,
 ): [DisplayBarrage[], Barrage[]] {

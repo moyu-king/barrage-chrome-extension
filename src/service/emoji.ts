@@ -1,11 +1,6 @@
-import type { BaseResponse } from './base'
+import type { BaseResponse, EmojiInfo } from '@/shared/models'
 
 import { getDB, instance } from './base'
-
-export interface EmojiInfo {
-  code: string
-  url: string
-}
 
 /**
  * 获取腾讯视频的弹幕emoji

@@ -1,26 +1,9 @@
-import type { BaseResponse } from './base'
+import type { Barrage, BarrageResponse } from '@/shared/models'
 
 import pako from 'pako'
 import { barrage } from '@/protobuf/compiler/barrage'
-import { instance, Platform } from './base'
-
-export enum BarrageMode {
-  SCROLL, // 普通弹幕1-3
-  BOTTOM = 4,
-  TOP = 5,
-  REVERSE = 6,
-  ADVANTAGE = 7,
-  CODE = 8,
-  SCRIPT = 9,
-}
-
-export interface Barrage {
-  offset: number // ms
-  content: string
-  weight: number
-  style: string
-  mode: BarrageMode
-}
+import { BarrageMode, Platform } from '@/shared/models'
+import { instance } from './base'
 
 export interface BarrageParams {
   vid: string
@@ -35,7 +18,7 @@ function wait(ms: number) {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
 
-async function requestWithRetry<T>(request: () => Promise<T>, fallback: T): Promise<T> {
+async function requestWithRetry<T>(request: () => Promise<T>): Promise<T | null> {
   for (let attempt = 0; attempt < MAX_FETCH_ATTEMPTS; attempt++) {
     try {
       return await request()
@@ -46,22 +29,32 @@ async function requestWithRetry<T>(request: () => Promise<T>, fallback: T): Prom
     }
   }
 
-  return fallback
+  // null 表示重试耗尽，不能与成功但无弹幕的 [] 混淆。
+  return null
 }
 
 async function fetchInBatches<T, R>(
   items: T[],
-  worker: (item: T) => Promise<R[]>,
+  worker: (item: T) => Promise<R[] | null>,
   concurrency = DEFAULT_FETCH_CONCURRENCY,
 ) {
-  const result: R[] = []
+  const data: R[] = []
+  let partial = false
 
   for (let index = 0; index < items.length; index += concurrency) {
     const batch = items.slice(index, index + concurrency)
-    result.push(...(await Promise.all(batch.map(worker))).flat())
+    for (const segment of await Promise.all(batch.map(worker))) {
+      if (segment === null)
+        partial = true
+      else
+        data.push(...segment)
+    }
   }
 
-  return result
+  if (partial && !data.length)
+    throw new Error('弹幕获取失败，请重试')
+
+  return { data, partial }
 }
 
 const platformToRequest = {
@@ -70,62 +63,29 @@ const platformToRequest = {
   [Platform.IQIYI]: getIqiyiBarrage,
 }
 
-export async function getAllBarrages(params: BarrageParams) {
-  const resp = { status: 1, message: 'success', data: [] } as BaseResponse<Barrage[]>
-  const { platform } = params
-
+export async function getAllBarrages(params: BarrageParams): Promise<BarrageResponse> {
   try {
-    const data = await platformToRequest[platform](params)
-    resp.data = data
+    if (!params.vid || !Number.isFinite(params.duration) || params.duration <= 0)
+      throw new Error('剧集参数不完整')
+
+    const result = await platformToRequest[params.platform](params)
+    return { status: 1, message: 'success', ...result }
   }
   catch (e) {
-    resp.status = 0
-    resp.message = (e as Error).message
-  }
-
-  return resp
-}
-
-export async function getBiliBiliBarrages(params: BarrageParams) {
-  try {
-    if (!params.duration || !params.vid) {
-      return []
-    }
-
-    const fetcher = new BiliBiliBarrageFetcher()
-    return fetcher.fetchAll(params.duration, params.vid)
-  }
-  catch {
-    return []
+    return { status: 0, message: (e as Error).message, data: [] }
   }
 }
 
-export async function getTencentBarrage(params: BarrageParams) {
-  try {
-    if (!params.duration || !params.vid) {
-      return []
-    }
-
-    const fetcher = new TencentBarrageFetcher()
-    return fetcher.fetchAll(params.duration, params.vid)
-  }
-  catch {
-    return []
-  }
+export function getBiliBiliBarrages(params: BarrageParams) {
+  return new BiliBiliBarrageFetcher().fetchAll(params.duration, params.vid)
 }
 
-export async function getIqiyiBarrage(params: BarrageParams) {
-  try {
-    if (!params.duration || !params.vid) {
-      return []
-    }
+export function getTencentBarrage(params: BarrageParams) {
+  return new TencentBarrageFetcher().fetchAll(params.duration, params.vid)
+}
 
-    const fetcher = new IqiyiBarrageFetcher()
-    return fetcher.fetchAll(params.duration, params.vid)
-  }
-  catch {
-    return []
-  }
+export function getIqiyiBarrage(params: BarrageParams) {
+  return new IqiyiBarrageFetcher().fetchAll(params.duration, params.vid)
 }
 
 export class TencentBarrageFetcher {
@@ -146,7 +106,7 @@ export class TencentBarrageFetcher {
       return await instance.get(`${this.baseUrl}/base/${vid}`) as {
         segment_index?: Record<string, { segment_name?: string, segment_start?: string }>
       }
-    }, null)
+    })
 
     if (!response?.segment_index)
       return fallback
@@ -164,16 +124,17 @@ export class TencentBarrageFetcher {
     return requestWithRetry(async () => {
       const url = `${this.baseUrl}/segment/${vid}/${segmentName}`
       const res = await instance.get(url) as { barrage_list?: any[] }
-      const items = res?.barrage_list || []
+      if (!Array.isArray(res?.barrage_list))
+        throw new Error('弹幕分段数据异常')
 
-      return items.map(item => ({
+      return res.barrage_list.map(item => ({
         style: item.content_style,
         weight: Number(item.content_score),
         offset: Number(item.time_offset),
         content: item.content,
         mode: BarrageMode.SCROLL,
       }))
-    }, [] as Barrage[])
+    })
   }
 }
 
@@ -204,7 +165,7 @@ export class BiliBiliBarrageFetcher {
         weight: elem.weight ?? 1,
         mode: elem.mode ?? BarrageMode.SCROLL,
       }))
-    }, [] as Barrage[])
+    })
   }
 }
 
@@ -268,7 +229,7 @@ export class IqiyiBarrageFetcher {
   async fetchOne(tvid: string, segment: number) {
     const suffix = tvid.slice(-4)
     if (suffix.length < 4)
-      return []
+      return null
 
     return requestWithRetry(async () => {
       const path = `${suffix.slice(0, 2)}/${suffix.slice(2)}/${tvid}`
@@ -276,6 +237,6 @@ export class IqiyiBarrageFetcher {
       const buffer: ArrayBuffer = await instance.get(baseUrl, { responseType: 'arraybuffer' })
       const xml = inflateDeflateBuffer(buffer)
       return parseIqiyiBulletInfos(xml)
-    }, [] as Barrage[])
+    })
   }
 }
