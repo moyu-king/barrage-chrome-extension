@@ -32,14 +32,29 @@ export async function getEpisodes(vid: number) {
   return resp
 }
 
+export async function getBiliSeason(params: Record<string, any>, signal?: AbortSignal) {
+  const response = await instance.get('https://api.bilibili.com/pgc/view/web/season', {
+    params: params.season_id ? { season_id: params.season_id } : { ep_id: params.ep_id },
+    signal,
+  }) as Record<string, any>
+  return response.result
+}
+
+export async function getIqiyiVideoInfo(tvid: string, signal?: AbortSignal) {
+  const response = await instance.get('https://pcw-api.iqiyi.com/video/video/playervideoinfo', {
+    params: { tvid },
+    signal,
+  }) as Record<string, any>
+  return response?.data
+}
+
 /**
  * 获取哔哩哔哩剧集
  */
 export async function getBiliBiliEpisodes(params: Record<string, any>): Promise<Episode[]> {
   try {
-    const baseURL = 'https://api.bilibili.com/pgc/view/web/season'
-    const response = (await instance.get(baseURL, { params })) as Record<string, any>
-    const episodes = response.result.episodes as Record<string, any>[]
+    const season = await getBiliSeason(params)
+    const episodes = season.episodes as Record<string, any>[]
 
     return episodes.map(e => ({
       vid: String(e.cid ?? ''),
@@ -159,23 +174,22 @@ export async function getIqiyiEpisodes(params: Record<string, any>): Promise<Epi
 
     // 优先：有专辑 id 直接拉整季
     if (aid) {
-      return await getAlbumEpisodes(String(aid))
+      const episodes = await getAlbumEpisodes(String(aid))
+      if (episodes.length || !tvid)
+        return episodes
     }
 
     if (!tvid)
       return []
 
     // 兜底：只有 tvid 时，先查 playervideoinfo 取 albumId，再拉整季
-    const response = (await instance.get('https://pcw-api.iqiyi.com/video/video/playervideoinfo', {
-      params: { tvid },
-    })) as Record<string, any>
-    const data = response?.data
+    const data = await getIqiyiVideoInfo(tvid)
 
     if (!data)
       return []
 
     const albumId = String(data.albumId ?? data.aid ?? '')
-    if (albumId) {
+    if (albumId && albumId !== String(aid)) {
       const episodes = await getAlbumEpisodes(albumId, Number(data.es ?? 0))
       if (episodes.length)
         return episodes

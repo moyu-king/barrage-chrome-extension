@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Search, Setting } from '@element-plus/icons-vue'
+import { ChatDotRound, Search, Setting, VideoPlay } from '@element-plus/icons-vue'
 import { defineAsyncComponent } from 'vue'
 
 const SearchPanel = defineAsyncComponent(() => import('./search-panel.vue'))
@@ -38,7 +38,7 @@ function sendMsgToAllContent(msg: Record<string, any>) {
   chrome.tabs.query({}, (tabs) => {
     tabs.forEach((tab) => {
       if (tab.id) {
-        chrome.tabs.sendMessage(tab.id, { type: 'popup', ...msg })
+        void chrome.tabs.sendMessage(tab.id, { type: 'popup', ...msg }).catch(() => {})
       }
     })
   })
@@ -47,44 +47,47 @@ function sendMsgToAllContent(msg: Record<string, any>) {
 
 <template>
   <div :class="prefix">
-    <div :class="`${prefix}__header`">
-      <div
-        :class="`${prefix}__tab`"
-        :data-active="activeTab === 'search'"
-        @click="activeTab = 'search'"
-      >
-        <el-icon size="16">
-          <Search />
-        </el-icon>
-        <span>搜索</span>
+    <header :class="`${prefix}__header`">
+      <div class="brand">
+        <svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <path d="M8 12a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-8l-6 4v-4a3 3 0 0 1-3-3Z" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round" />
+          <path d="M13 14h10m-10 5h6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+        </svg>
+        Barrage
       </div>
-      <div
-        :class="`${prefix}__tab`"
-        :data-active="activeTab === 'settings'"
-        @click="activeTab = 'settings'"
-      >
-        <el-icon size="16">
-          <Setting />
-        </el-icon>
-        <span>设置</span>
-      </div>
-    </div>
+      <nav aria-label="插件功能">
+        <button type="button" :aria-pressed="activeTab === 'search'" @click="activeTab = 'search'">
+          <el-icon><Search /></el-icon>搜索
+        </button>
+        <button type="button" :aria-pressed="activeTab === 'settings'" @click="activeTab = 'settings'">
+          <el-icon><Setting /></el-icon>设置
+        </button>
+      </nav>
+    </header>
     <div :class="`${prefix}__content`">
       <SearchPanel v-if="activeTab === 'search'" />
-      <template v-if="activeTab === 'settings'">
+      <section v-else class="preferences">
+        <h2>全局设置</h2>
         <div class="setting-item">
-          <div class="setting-item__label">
-            悬浮球关/开
+          <el-icon><ChatDotRound /></el-icon>
+          <div>
+            <strong>显示悬浮条</strong>
+            <p>在网页边缘显示弹幕控制入口</p>
           </div>
-          <el-switch v-model="floatBubbleOpened" size="small" />
+          <el-switch v-model="floatBubbleOpened" aria-label="显示悬浮条" />
         </div>
         <div class="setting-item">
-          <div class="setting-item__label">
-            自动播放模式/自定义播放模式
+          <el-icon><VideoPlay /></el-icon>
+          <div>
+            <strong>自定义播放</strong>
+            <p>{{ isCustomPlay ? '手动控制弹幕的播放进度' : '弹幕自动跟随网页视频进度' }}</p>
           </div>
-          <el-switch v-model="isCustomPlay" size="small" />
+          <el-switch v-model="isCustomPlay" aria-label="自定义播放" />
         </div>
-      </template>
+        <p class="preferences__note">
+          以上设置对所有标签页生效。只想切换当前页面的播放模式？点击悬浮条上的 A / C 即可。
+        </p>
+      </section>
     </div>
     <div :class="`${prefix}__footer`">
       <el-link
@@ -100,95 +103,16 @@ function sendMsgToAllContent(msg: Record<string, any>) {
           target="_blank"
           underline="never"
         >
-          <img class="external-links__icon" src="@/assets/gitee.svg">
+          <img class="external-links__icon" alt="Gitee" src="@/assets/gitee.svg">
         </el-link>
         <el-link
           href="https://github.com/moyu-king/barrage-chrome-extension"
           target="_blank"
           underline="never"
         >
-          <img class="external-links__icon" src="@/assets/github.svg">
+          <img class="external-links__icon" alt="GitHub" src="@/assets/github.svg">
         </el-link>
       </div>
     </div>
   </div>
 </template>
-
-<style lang="scss">
-.crx-popup {
-  display: flex;
-  flex-direction: column;
-  width: 400px;
-  height: 550px;
-  color: rgba(#000, 75%);
-
-  &__header {
-    display: flex;
-    align-items: center;
-    border-bottom: 1px solid rgba(#000, 12%);
-  }
-
-  &__tab {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
-    flex: 1;
-    padding: 10px 0;
-    font-size: 14px;
-    cursor: pointer;
-    color: rgba(#000, 45%);
-    border-bottom: 2px solid transparent;
-    transition: color 0.2s, border-color 0.2s;
-    user-select: none;
-
-    &[data-active="true"] {
-      color: rgba(#000, 85%);
-      border-bottom-color: #ffd100;
-    }
-
-    &:hover:not([data-active="true"]) {
-      color: rgba(#000, 65%);
-    }
-  }
-
-  &__content {
-    display: flex;
-    flex-direction: column;
-    row-gap: 10px;
-    flex: 1;
-    overflow: hidden;
-    padding: 10px 15px;
-  }
-
-  &__footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    height: 32px;
-    padding: 0 15px;
-    background-color: #eeeff2;
-
-    .external-links {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-
-      &__icon {
-        width: 20px;
-        height: 20px;
-      }
-    }
-  }
-
-  .setting-item {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-
-    &__label {
-      margin-right: 10px;
-    }
-  }
-}
-</style>

@@ -1,4 +1,4 @@
-import type { Video } from '@/shared/models'
+import type { BarrageTiming, Video } from '@/shared/models'
 import { MessageType } from '@/message-type'
 import {
   createVideo,
@@ -8,8 +8,10 @@ import {
   getEpisodes,
   getTencentEmojis,
   searchVideos,
+  setBarrageOffset,
   updateVideo,
 } from '@/service'
+import { createBarrageTasks } from '@/service/barrage-tasks'
 
 export { MessageType }
 
@@ -89,7 +91,12 @@ chrome.runtime.onInstalled?.addListener(() => {
 })
 
 // 仅在事务成功后广播。由后台发起，不依赖 popup 或发起操作的组件仍然存活。
-function broadcastVideoChange(change: { video: Video, renamed?: boolean } | { deletedId: number }) {
+type VideoChange
+  = | { video: Video, renamed?: boolean }
+    | { deletedId: number }
+    | { timingId: number, timing: BarrageTiming }
+
+function broadcastVideoChange(change: VideoChange) {
   const payload = { type: MessageType.SYNC_CONTENT_DATA, ...change }
   chrome.tabs.query({}, (tabs) => {
     for (const tab of tabs) {
@@ -103,8 +110,12 @@ function broadcastVideoChange(change: { video: Video, renamed?: boolean } | { de
   })
 }
 
-// addListener回调函数建议不加async，会改变sendResponse的执行时机
-chrome.runtime.onMessage.addListener((message, _, sendResponse) => {
+const { subscribeBarrages, cancelBarrages, cancelTabBarrages } = createBarrageTasks(getAllBarrages)
+chrome.tabs.onRemoved.addListener(cancelTabBarrages)
+
+// addListener 回调不能加 async，会改变 sendResponse 的执行时机。
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  const subscriberId = `${sender.tab?.id}:${sender.documentId}:${message.requestId}`
   switch (message.type) {
     case MessageType.GET_VIDEOS: {
       getAllVideos().then((response) => {
@@ -118,10 +129,16 @@ chrome.runtime.onMessage.addListener((message, _, sendResponse) => {
         sendResponse({ status: 0, message: '参数不完整', data: [] })
       }
       else {
-        getAllBarrages(params).then((response) => {
-          sendResponse(response)
+        subscribeBarrages(params, message.requestId ? subscriberId : crypto.randomUUID(), {
+          tabId: sender.tab?.id,
+          respond: sendResponse,
         })
       }
+      break
+    }
+    case MessageType.CANCEL_BARRAGES: {
+      cancelBarrages(subscriberId, message.switching === true)
+      sendResponse({ status: 1 })
       break
     }
     case MessageType.GET_EPISODES: {
@@ -166,6 +183,14 @@ chrome.runtime.onMessage.addListener((message, _, sendResponse) => {
       updateVideo(id, data).then((response) => {
         if (response.status === 1 && response.data)
           broadcastVideoChange({ video: response.data, renamed: true })
+        sendResponse(response)
+      })
+      break
+    }
+    case MessageType.SET_BARRAGE_OFFSET: {
+      setBarrageOffset(message.edit).then((response) => {
+        if (response.status === 1 && response.data)
+          broadcastVideoChange({ timingId: message.edit.id, timing: response.data })
         sendResponse(response)
       })
       break

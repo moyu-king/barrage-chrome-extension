@@ -205,11 +205,12 @@ function limitSpecialBarrages(items: Barrage[], profile: DensityProfile, density
 }
 
 function selectNonOverlappingScrollBarrages(
-  items: Barrage[],
+  items: readonly Barrage[],
   profile: DensityProfile,
-  settings: BarragePlaybackSettings,
+  settings: BarrageLayoutSettings,
   stageWidth: number,
   stageHeight: number,
+  widths: WeakMap<Barrage, number>,
 ) {
   const areaScale = settings.displayArea / DEFAULT_BARRAGE_SETTINGS.displayArea
   const lineHeight = getBarrageLineHeight(settings.fontSize)
@@ -251,10 +252,12 @@ function selectNonOverlappingScrollBarrages(
     if (timestampCount === 0 && item.offset - lastAcceptedOffset < minInterval)
       continue
 
-    const current = {
-      time: item.offset / 1000,
-      width: estimateBarrageWidth(item.content, settings.fontSize),
+    let width = widths.get(item)
+    if (width === undefined) {
+      width = estimateBarrageWidth(item.content, settings.fontSize)
+      widths.set(item, width)
     }
+    const current = { time: item.offset / 1000, width }
     let laneIndex = -1
     for (let step = 0; step < laneCount; step++) {
       const candidateLane = (nextLane + step) % laneCount
@@ -281,52 +284,64 @@ function selectNonOverlappingScrollBarrages(
   return result
 }
 
-export function filterBarragesForDisplay(
-  barrages: readonly Barrage[] | undefined,
-  platform: Platform,
-  settings: BarrageLayoutSettings,
-  stageWidth: number,
-  stageHeight: number,
-): [DisplayBarrage[], Barrage[]] {
-  if (!barrages?.length)
-    return [[], []]
+export interface PreparedBarrages {
+  scroll: readonly Barrage[]
+  special: readonly Barrage[]
+}
 
-  const profile = DENSITY_PROFILES[platform] ?? DENSITY_PROFILES[Platform.BILIBILI]
+/** 每集只排序一次。分组后分别排序，与全量排序再分组的结果一致。 */
+export function prepareBarrages(items: readonly Barrage[]): PreparedBarrages {
   const scroll: Barrage[] = []
   const special: Barrage[] = []
-  const normalizedSettings = normalizeBarrageSettings(settings)
-  const minimumWeight = getMinimumWeight(profile, normalizedSettings.density)
-  const minimumContentLength = normalizedSettings.density >= 100 ? 1 : profile.minContentLength
-
-  const sorted = [...barrages].sort((previous, next) => {
-    if (previous.offset !== next.offset)
-      return previous.offset - next.offset
-
-    return next.weight - previous.weight
-  })
-
-  for (const item of sorted) {
-    if (item.content.length < minimumContentLength || item.weight < minimumWeight)
+  for (const item of items) {
+    if (typeof item?.content !== 'string' || !item.content || !Number.isFinite(item.offset))
       continue
-
     if (item.mode === BarrageMode.TOP || item.mode === BarrageMode.BOTTOM)
       special.push(item)
     else
       scroll.push(item)
   }
+  const compare = (a: Barrage, b: Barrage) => a.offset - b.offset || b.weight - a.weight
+  return { scroll: scroll.sort(compare), special: special.sort(compare) }
+}
 
-  const safeStageWidth = Math.max(320, stageWidth)
-  const sampledScroll = sampleEvenly(scroll, normalizedSettings.density)
-  const sampledSpecial = sampleEvenly(special, normalizedSettings.density)
+/** 不依赖字号、速度或舞台尺寸，窗口变化时不重复做权重筛选和抽样。 */
+export function sampleBarrages(prepared: PreparedBarrages, platform: Platform, density: number): PreparedBarrages {
+  const profile = DENSITY_PROFILES[platform] ?? DENSITY_PROFILES[Platform.BILIBILI]
+  if (density >= 100)
+    return prepared
+  const minimumWeight = getMinimumWeight(profile, density)
+  const keep = (item: Barrage) => !(item.content.length < profile.minContentLength || item.weight < minimumWeight)
+  return {
+    scroll: sampleEvenly(prepared.scroll.filter(keep), density),
+    special: limitSpecialBarrages(sampleEvenly(prepared.special.filter(keep), density), profile, density),
+  }
+}
 
+/** 同一字号的宽度只估算一次；WeakMap 不延长被 LRU 淘汰的记录的寿命。 */
+export function filterBarragesForDisplay(
+  source: PreparedBarrages | readonly Barrage[] | undefined,
+  platform: Platform,
+  layout: BarrageLayoutSettings,
+  stageWidth: number,
+  stageHeight: number,
+  widths = new WeakMap<Barrage, number>(),
+): [DisplayBarrage[], readonly Barrage[]] {
+  const settings = normalizeBarrageSettings(layout)
+  // 保留一次性处理原始数据的入口。播放组件传预处理结果，调整布局时不重复排序和抽样。
+  const sampled = source && 'scroll' in source
+    ? source
+    : sampleBarrages(prepareBarrages(source ?? []), platform, settings.density)
+  const profile = DENSITY_PROFILES[platform] ?? DENSITY_PROFILES[Platform.BILIBILI]
   return [
     selectNonOverlappingScrollBarrages(
-      sampledScroll,
+      sampled.scroll,
       profile,
-      normalizedSettings,
-      safeStageWidth,
-      Math.max(getBarrageLineHeight(normalizedSettings.fontSize) + 1, stageHeight),
+      settings,
+      Math.max(320, stageWidth),
+      Math.max(getBarrageLineHeight(settings.fontSize) + 1, stageHeight),
+      widths,
     ),
-    limitSpecialBarrages(sampledSpecial, profile, normalizedSettings.density),
+    sampled.special,
   ]
 }

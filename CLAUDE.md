@@ -10,12 +10,13 @@
 pnpm dev          # 启动 Vite 开发服务器（扩展开发热更新）
 pnpm build        # 生产构建 → dist/
 pnpm preview      # 预览构建产物
+pnpm test         # 本地回归测试（tsx + node:test）
 pnpm lint         # ESLint 检查（Antfu 配置，TypeScript + Vue）
 pnpm lint:fix     # ESLint 自动修复
 pnpm protoc       # 根据 src/protobuf/barrage.proto 重新生成 protobuf 绑定
 ```
 
-本项目没有测试。
+`tests/stability.test.ts` 覆盖判重、LRU、密度排布、面板适配、请求复用、取消、并发、超时、时间偏移和快捷键；不依赖真实平台。
 
 ## 项目概览
 
@@ -42,16 +43,20 @@ src/
 │   ├── popup.vue            工具栏弹窗外壳：「搜索」/「设置」两个 tab
 │   └── search-panel.vue     搜索面板 + 当前页面卡片
 ├── hooks/
+│   ├── useBarrageTiming.ts    当前播放剧集的偏移预览、合并保存与同步
 │   ├── useDraggableRail.ts     悬浮条拖拽 + 吸附
 │   ├── useIframeMouseBridge.ts 全屏 iframe 鼠标事件桥
 │   └── useCatchMouseMove.ts    mousemove 空闲检测（注意：导出名是 useCatchMoveMouse）
 ├── shared/                  无后台副作用，供三个入口共享
+│   ├── barrage-timing.ts    分集和全剧时间偏移的共享规则
 │   ├── models.ts            Platform、BarrageMode 和通信数据结构
 │   └── search.ts            搜索结果校验和 extractTvidFromUrl
 ├── service/                 仅 Service Worker 侧使用
 │   ├── base.ts              axios 实例、getDB()
 │   ├── video.ts             videos store 的唯一 CRUD 面
 │   ├── barrage.ts           3 个平台弹幕抓取器
+│   ├── barrage-request.ts   全局并发限制、重试和取消
+│   ├── barrage-tasks.ts     跨标签页请求复用与订阅释放
 │   ├── episode.ts           3 个平台剧集获取
 │   ├── search.ts            3 个平台搜索
 │   ├── emoji.ts             腾讯弹幕表情
@@ -59,6 +64,9 @@ src/
 ├── utils/
 │   ├── manual-add.ts        URL→平台匹配 + 按 URL / 按页面 DOM 解析
 │   ├── barrage-renderer.ts  弹幕节点和实例专用的评论列表
+│   ├── barrage-clock.ts     只读偏移时钟与快捷键
+│   ├── barrage-cache.ts     按剧集数量和弹幕条数双重限制的 LRU
+│   ├── panel-layout.ts      当前文档视口和上下可用空间计算
 │   └── barrage-settings.ts  播放设置 + 过滤/密度管线
 ├── style/                   theme / common / animation / content.ce.scss / popup.scss
 ├── types/                   auto-imports.d.ts、components.d.ts、danmaku.d.ts
@@ -106,6 +114,7 @@ interface Video {
   name: string
   platform: Platform
   params: Record<string, any>
+  timing?: BarrageTiming
 }
 ```
 
@@ -125,7 +134,9 @@ interface Video {
 
 `popup.vue` 的 `floatBubbleOpened` 与 `isCustomPlay` 两个 watcher 都**不带 `immediate`**：只有用户真正拨动开关时才写 storage 并广播。`isCustomPlay` 曾带 `{ immediate: true }`，后果是每次打开 popup 都无条件广播一次存储的模式 —— 内容脚本收到后会走 `setCustomPlay()` 重跑媒体识别，把已经自动降级（见「渲染」）的页面反复拽回注定失败的自动模式并重复弹提示。
 
-**弹幕数据**：内存缓存 `barragesMap` 按本地视频 ID 和剧集 `vid` 两级索引，不持久化。`content.ce.vue` 统一处理选集；切集、加载中返回、删除和卸载使旧请求失效。浏览中的 `selectedVideoId` 和播放中的 `playbackVideoId` 分离，自动模式返回列表不会中断已加载的剧集。
+**判重**：以平台、ID 类型和 ID 值共同确定身份。B 站 `ep_id`、爱奇艺 `tvid` 在保存时尝试补齐 `season_id`、`aid`，不可用时保留单集身份；同平台旧记录按需补齐。网络操作必须在事务之外。最终判重和添加在同一 `readwrite` 事务里完成，避免跨页同时写入。
+
+**弹幕数据**：每页 `BarrageCache` 按本地视频 ID 和剧集 `vid` 索引，最多 5 集且总计不超过 15 万条，不持久化。单集超限仍能播放，不入缓存。`content.ce.vue` 统一处理选集；切集、加载中返回、删除和卸载使旧请求失效。浏览中的 `selectedVideoId` 和播放中的 `playbackVideoId` 分离，自动模式返回列表不会中断已加载的剧集。
 
 ### 平台支持
 
@@ -139,7 +150,7 @@ interface Video {
 
 剧集来源：Bilibili 走 `pgc/view/web/season`；腾讯走 `PageServer/GetPageData` RPC（两阶段，先 `page_context: ''` 抓 tab 再逐页取）；爱奇艺走 `album/avlistinfo`，只有 `tvid` 时回退 `playervideoinfo`。
 
-抓取侧公共设施在 `service/barrage.ts`：`requestWithRetry`（最多 3 次，退避 `250 * 2 ** attempt` ms）与 `fetchInBatches`（默认并发 6）。分段重试耗尽返回 `null`，成功但无弹幕才是 `[]`。有失败且无可用数据返回 `status: 0`；有可用数据则标记 `partial`。只有完整成功才写入缓存。
+`service/barrage-tasks.ts` 按平台、vid 和时长共享在途请求，通过 `CANCEL_BARRAGES` 释放本标签页当前文档的订阅。最后一个订阅离开时中断；切集时保留 250ms 供快速切回复用。整集上限 90 秒。单次 HTTP 超时 12 秒，跨标签页弹幕请求同时最多 12 个。`service/barrage-request.ts` 的 `requestWithRetry` 最多 3 次，退避 `250 * 2 ** attempt` ms，永久 4xx 不重试（408、429 除外）。`service/barrage.ts` 中 `fetchInBatches` 默认并发 6。分段重试耗尽返回 `null`，成功但无弹幕才是 `[]`。有失败且无可用数据返回 `status: 0`；有可用数据则标记 `partial`。只有完整成功才写入缓存。
 
 `GET_BARRAGES` 由 `content.ce.vue` 发起，过滤发生在客户端。`episode-list.vue` 只发出选集事件。滚动与固定弹幕都使用 `utils/barrage-renderer.ts` 创建文本和表情节点，不将平台内容作为 HTML 解析。
 
@@ -173,16 +184,11 @@ interface Video {
 
 ### 过滤与密度
 
-原始弹幕存普通 Map，当前集用 `shallowRef` 整体替换。`barrageLayout` 只含速度、字号、密度、显示区域。透明度直接作用于滚动和固定舞台，松手保存，不参与过滤或实例重建。过滤结果保留轨道与估算宽度。弹幕库会给评论挂载 DOM 节点，`createDanmakuComments` 须为每个实例新建评论列表，不放进响应式缓存。
+当前集用 `shallowRef` 整体替换。`barrageLayout` 只含速度、字号、密度、显示区域。透明度直接作用于两个舞台，不参与过滤或实例重建。弹幕库会给评论挂载 DOM 节点，`createDanmakuComments` 须为每个实例新建评论列表，不放进响应式缓存。
 
-`filterBarragesForDisplay(barrages, platform, settings, stageWidth, stageHeight)` 是唯一入口，按固定顺序跑：
-
-1. 按 `offset` 升序排序（`weight` 降序打破并列），**排的是副本**。
-2. 丢弃 `content.length < minimumContentLength || weight < minimumWeight`。
-3. `mode === TOP || mode === BOTTOM` → `special[]`，**其余全部进 `scroll[]`**。
-4. 两个数组各自 `sampleEvenly` 抽稀。
-5. 滚动弹幕走 `selectNonOverlappingScrollBarrages` 分配轨道。
-6. 固定弹幕走 `limitSpecialBarrages`。
+1. 获取完成后 `prepareBarrages` 丢弃空内容或非法时间，分组后分别按 offset 升序、weight 降序排序，原数组不变。完整成功的预处理结果进入 LRU。
+2. `sampleBarrages` 只依赖当前集、平台和密度，进行权重、长度、抽样和固定弹幕限流。100% 密度跳过此步骤。
+3. `filterBarragesForDisplay` 使用当前舞台尺寸计算滚动弹幕轨道；同一字号的文字宽度存于 WeakMap，字号改变后重建。直接传原始数组时仍可一次性完成以上全部步骤。
 
 **没有模式白名单**。`BarrageMode`（`shared/models.ts`）有 `SCROLL=0 / BOTTOM=4 / TOP=5 / REVERSE=6 / ADVANTAGE=7 / CODE=8 / SCRIPT=9`，但代码只特判 TOP/BOTTOM，`REVERSE`/`ADVANTAGE`/`CODE`/`SCRIPT` 会被当成滚动弹幕渲染。渲染侧 `createDanmakuComments` 又进一步收敛成 `mode === TOP ? 'top' : 'bottom'` —— **任何非 TOP 的 special 都按底部渲染**。实际抓取器只产出 SCROLL/TOP/BOTTOM。
 
@@ -223,7 +229,16 @@ interface Video {
 
 `rebuildDanmakuForSettings()`（布局设置变更 / 视口变化 / 全屏切换后）走的是 `destroyInstances()` + `initDanmaku()`。 `ResizeObserver` 监听滚动舞台，初始化前把真实宽高写入 ref，确保尺寸变化使轨道分配缓存失效。
 
+## 弹幕时间偏移
+
+- `Video.timing` 为可选字段，结构为 `{ revision, seriesMs, byEpisode }`，旧记录默认 0，不变更 IndexedDB 版本。`SET_BARRAGE_OFFSET` 在 Service Worker 的读写事务中按集修改或全剧覆盖，成功后通过 `SYNC_CONTENT_DATA` 广播偏移和版本号。删除视频时一起删除。
+- 使用 `playbackVideoId` 与正在播放的 `vid`，不是正在浏览的 `selectedVideoId`。单位为整数毫秒，最小步长 100ms，上限 ±600000ms。分集显式 0 仍可覆盖非零的全剧默认值。应用到全剧会清空分集设置。连续操作合并 200ms，切集、页面隐藏（pagehide）和卸载时立即提交。
+- `createBarrageClock` 给两个引擎提供同一个只读时钟：`源时间 - 偏移秒数`，正数延后，负数提前。允许负时间，切勿改变视频或 `fakeMedia` 的时间。调节时只通知引擎自己的 seeking 监听，不向网页派发事件，不重新排轨或创建实例。
+- `Alt + ,` / `Alt + .` 微调 0.1 秒，加按 Shift 改为 1 秒。仅选集后生效，避开输入框、输入法和滑块；同源 iframe 需在对应文档绑定并清理监听器。显示设置恢复默认不改变时间偏移。
+
 ## 播放模式
+
+悬浮条「重置弹幕」走 `clearEpisode()`，清空选中剧集、播放状态并取消请求；自定义控制栏的「重置」走 `handleReset()`，保留剧集，回到 0:00 暂停。
 
 - **自动模式**：同步到页面上的真实 `<video>` 元素。找不到视频时回退到自定义模式。
 - **自定义模式**：使用响应式 `fakeMedia` 对象驱动。控件为播放/暂停、±10 秒步进（`STEP_SECONDS = 10`）、进度条、分/秒输入框，另有循环播放开关；到达结尾自动暂停。切换模式或选中剧集时会自动加载该集弹幕并停在 0:00。
@@ -291,7 +306,7 @@ left: calc(var(--crx-rail-dock) + var(--crx-rail-dir) * var(--crx-rail-offset));
 
 ### 尺寸与滚动条
 
-**尺寸必须显式声明 `box-sizing: border-box`，并让停靠公式从 `--crx-rail-w` / `--crx-rail-h` 派生**。shadow tree 里没有全局 `box-sizing` 重置（`common.scss` 只重置了 `html/body` 的 margin，且它被注入到 shadow 后那两条选择器什么都不匹配），默认 content-box 会让 `width: 130px` 的实际占位变成 130 + padding 10 + border 2 = 142px；而停靠公式 `calc(100% - var(--crx-rail-w))` 拿的是内容宽，悬浮条右边缘就会跑到视口右边 12px 之外。有竖直滚动条的页面上，右侧的「播放列表」图标正好被滚动条盖住一截。
+**尺寸必须显式声明 `box-sizing: border-box`，并让停靠公式从 `--crx-rail-w` / `--crx-rail-h` 派生**。shadow tree 里没有全局 `box-sizing` 重置（`common.scss` 只在 popup 加载），默认 content-box 会让 `width: 130px` 的实际占位变成 130 + padding 10 + border 2 = 142px；而停靠公式 `calc(100% - var(--crx-rail-w))` 拿的是内容宽，悬浮条右边缘就会跑到视口右边 12px 之外。有竖直滚动条的页面上，右侧的「播放列表」图标正好被滚动条盖住一截。
 
 （顺带记一条容易误判的：`position: fixed` 元素的 `left: 100%` 与 `right: 0` 解析到的是同一个宽度，都**不含**经典滚动条，所以这个锅不在 `left`/`right` 上。）
 
@@ -299,14 +314,13 @@ left: calc(var(--crx-rail-dock) + var(--crx-rail-dir) * var(--crx-rail-offset));
 
 面板是悬浮条的绝对定位子元素：
 
-- 左停靠时整体镜像（`is-left` 下 `border-radius` 反向、`flex-direction: row-reverse`，面板 `right: auto; left: 15px`）。镜像后气泡才紧贴停靠边，收起时探出来的是彩色气泡而不是一截图标，两侧收起后的观感一致。
-- 位置偏低时要翻到悬浮条上方（`is-panel-above`，判定见 `refreshPanelAbove`），否则固定 500px 高的播放列表会掉出视口底部。
-- 翻转判定拿的是常量 `PANEL_HEIGHT = 500`（配 `PANEL_OFFSET = 51`、`PANEL_MARGIN = 8`），所以两个面板的高度都必须钉死在预算内：**播放列表是固定 `height: 500px`，设置面板是 `max-height: 500px` + `__body` 内部滚动**。设置项只增不减，一旦让它按内容撑开，变高之后翻转就会算错（该翻不翻、翻了又顶出视口上沿）。
+- 左停靠时整体镜像（`is-left` 下 `border-radius` 反向、`flex-direction: row-reverse`，面板 `right: auto; left: 11px`）。镜像后气泡才紧贴停靠边，收起时探出来的是彩色气泡而不是一截图标，两侧收起后的观感一致。
+- `getPanelLayout` 按所在文档的视口宽高和悬浮条上下空间计算面板预算。下方能放下 500px 时优先向下，否则选较宽松的一侧，保留 12px 间隔、8px 边距；两侧不足 290px 时切换成视口内浮层。两种面板都不超过 500px，内容内部滚动，极矮视口允许整面板滚动。
 - `idle-fullscreen` 的条件必须排除 `isDraggingBubble`：`preventDefault()` 抑制了按住期间的 compatibility mouse events，全屏下 `isMoving` 收不到信号会在 3s 后衰减，悬浮条会当场消失。
 
 ### 悬浮气泡
 
-`.crx-float-bubble` 是悬浮条上的播放模式开关：平常显示 `A`（自动）或 `C`（自定义），自定义模式下若播放列表面板开着则显示当前时间（`formatTime(fakeMedia.currentTime)`），hover 300ms 后变成切换图标。点击即 `setCustomPlay(!isCustomPlay)`。
+`.crx-float-bubble` 是悬浮条上的播放模式开关：平常显示 `A`（自动）或 `C`（自定义），自定义模式下若已选集且播放列表面板开着则显示当前时间（`formatTime(fakeMedia.currentTime)`），hover 300ms 后变成切换图标。点击即 `setCustomPlay(!isCustomPlay)`。
 
 `isMoving` 来自 `useCatchMoveMouse()`（无参调用 → 3s 衰减；内部用 300ms 节流监听 `mousemove`）。它只做两件事：给 `idle-fullscreen` 供信号、以及在全屏下触发两个实例的 `resize()`（全屏时 canvas 会被视频盖住）。进入拖拽时会 `handleBubbleMouseleave()` 清掉待触发的 300ms hover 定时器。
 
@@ -351,6 +365,8 @@ Content Script 的 UI 使用 Vue Custom Elements 以避免与宿主页面的 CSS
 组件间通过 Vue `provide/inject` 使用 `contentInjectionKey`（定义在 `src/symbol.ts`）共享列表和当前选择。provide 在 `content.ce.vue`，inject 在 `video-list.ce.vue` / `episode-list.vue`。弹幕缓存和请求状态由父组件独占。
 
 ### 样式
+
+`theme.scss` 定义共享玻璃材质 `glass`、分段选择器 `capsule` 与字体。背景模糊仅用于有限面积的面板，避免给每个列表项和弹幕加滤镜。低透明度偏好或不支持滤镜时使用实色背景。
 
 - Element Plus 按需自动导入（unplugin-vue-components + unplugin-auto-import），`IconsResolver` 的 `enabledCollections: ['ep']` 且**排在 `ElementPlusResolver` 前面**。
 - Vue 的 API 全部自动导入，组件里看不到 `import { ref }`。

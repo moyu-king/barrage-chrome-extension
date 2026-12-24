@@ -4,7 +4,7 @@ import type { Video } from '@/shared/models'
 import axios from 'axios'
 import { openDB } from 'idb'
 
-export const instance = axios.create()
+export const instance = axios.create({ timeout: 12_000 })
 
 instance.interceptors.response.use(
   (response) => {

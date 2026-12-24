@@ -7,10 +7,20 @@ declare module 'danmaku' {
     render?: () => HTMLElement | HTMLCanvasElement
   }
 
+  export type MediaEventType = 'play' | 'playing' | 'pause' | 'waiting' | 'seeking'
+
+  export interface DanmakuMedia {
+    readonly currentTime: number
+    readonly paused: boolean
+    readonly playbackRate: number
+    addEventListener: (type: MediaEventType, handler: () => void) => void
+    removeEventListener: (type: MediaEventType, handler: () => void) => void
+  }
+
   interface DanmakuOptions {
     container: HTMLElement
     comments: DanmakuItem[]
-    media?: HTMLMediaElement
+    media?: DanmakuMedia
     engine?: 'canvas' | 'dom'
     speed?: number
   }

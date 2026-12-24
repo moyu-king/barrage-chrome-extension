@@ -3,6 +3,7 @@ import type { Barrage, BarrageResponse } from '@/shared/models'
 import pako from 'pako'
 import { barrage } from '@/protobuf/compiler/barrage'
 import { BarrageMode, Platform } from '@/shared/models'
+import { requestWithRetry } from './barrage-request'
 import { instance } from './base'
 
 export interface BarrageParams {
@@ -12,26 +13,6 @@ export interface BarrageParams {
 }
 
 const DEFAULT_FETCH_CONCURRENCY = 6
-const MAX_FETCH_ATTEMPTS = 3
-
-function wait(ms: number) {
-  return new Promise(resolve => setTimeout(resolve, ms))
-}
-
-async function requestWithRetry<T>(request: () => Promise<T>): Promise<T | null> {
-  for (let attempt = 0; attempt < MAX_FETCH_ATTEMPTS; attempt++) {
-    try {
-      return await request()
-    }
-    catch {
-      if (attempt < MAX_FETCH_ATTEMPTS - 1)
-        await wait(250 * 2 ** attempt)
-    }
-  }
-
-  // null 表示重试耗尽，不能与成功但无弹幕的 [] 混淆。
-  return null
-}
 
 async function fetchInBatches<T, R>(
   items: T[],
@@ -63,32 +44,34 @@ const platformToRequest = {
   [Platform.IQIYI]: getIqiyiBarrage,
 }
 
-export async function getAllBarrages(params: BarrageParams): Promise<BarrageResponse> {
+export async function getAllBarrages(params: BarrageParams, signal = new AbortController().signal): Promise<BarrageResponse> {
   try {
     if (!params.vid || !Number.isFinite(params.duration) || params.duration <= 0)
       throw new Error('剧集参数不完整')
 
-    const result = await platformToRequest[params.platform](params)
+    const result = await platformToRequest[params.platform](params, signal)
     return { status: 1, message: 'success', ...result }
   }
   catch (e) {
-    return { status: 0, message: (e as Error).message, data: [] }
+    return { status: 0, message: signal.aborted ? '弹幕请求已取消' : (e as Error).message, data: [] }
   }
 }
 
-export function getBiliBiliBarrages(params: BarrageParams) {
-  return new BiliBiliBarrageFetcher().fetchAll(params.duration, params.vid)
+export function getBiliBiliBarrages(params: BarrageParams, signal: AbortSignal) {
+  return new BiliBiliBarrageFetcher(signal).fetchAll(params.duration, params.vid)
 }
 
-export function getTencentBarrage(params: BarrageParams) {
-  return new TencentBarrageFetcher().fetchAll(params.duration, params.vid)
+export function getTencentBarrage(params: BarrageParams, signal: AbortSignal) {
+  return new TencentBarrageFetcher(signal).fetchAll(params.duration, params.vid)
 }
 
-export function getIqiyiBarrage(params: BarrageParams) {
-  return new IqiyiBarrageFetcher().fetchAll(params.duration, params.vid)
+export function getIqiyiBarrage(params: BarrageParams, signal: AbortSignal) {
+  return new IqiyiBarrageFetcher(signal).fetchAll(params.duration, params.vid)
 }
 
 export class TencentBarrageFetcher {
+  constructor(private signal: AbortSignal) {}
+
   private timeOffset = 30000
   private baseUrl = 'https://dm.video.qq.com/barrage'
 
@@ -102,8 +85,8 @@ export class TencentBarrageFetcher {
       { length: Math.ceil(duration / this.timeOffset) },
       (_, index) => `t/v1/${index * this.timeOffset}/${(index + 1) * this.timeOffset}`,
     )
-    const response = await requestWithRetry(async () => {
-      return await instance.get(`${this.baseUrl}/base/${vid}`) as {
+    const response = await requestWithRetry(this.signal, async () => {
+      return await instance.get(`${this.baseUrl}/base/${vid}`, { signal: this.signal }) as {
         segment_index?: Record<string, { segment_name?: string, segment_start?: string }>
       }
     })
@@ -121,9 +104,9 @@ export class TencentBarrageFetcher {
   }
 
   async fetchOne(segmentName: string, vid: string) {
-    return requestWithRetry(async () => {
+    return requestWithRetry(this.signal, async () => {
       const url = `${this.baseUrl}/segment/${vid}/${segmentName}`
-      const res = await instance.get(url) as { barrage_list?: any[] }
+      const res = await instance.get(url, { signal: this.signal }) as { barrage_list?: any[] }
       if (!Array.isArray(res?.barrage_list))
         throw new Error('弹幕分段数据异常')
 
@@ -139,6 +122,8 @@ export class TencentBarrageFetcher {
 }
 
 export class BiliBiliBarrageFetcher {
+  constructor(private signal: AbortSignal) {}
+
   private baseUrl = 'https://api.bilibili.com/x/v2/dm/web/seg.so'
 
   async fetchAll(duration: number, vid: string) {
@@ -149,10 +134,11 @@ export class BiliBiliBarrageFetcher {
   }
 
   async fetchOne(vid: string, segmentIndex: number) {
-    return requestWithRetry(async () => {
+    return requestWithRetry(this.signal, async () => {
       const params = { oid: vid, segment_index: segmentIndex, type: 1 }
       const buffer: ArrayBuffer = await instance.get(this.baseUrl, {
         params,
+        signal: this.signal,
         responseType: 'arraybuffer',
       })
 
@@ -218,6 +204,8 @@ function parseIqiyiBulletInfos(xml: string): Barrage[] {
 }
 
 export class IqiyiBarrageFetcher {
+  constructor(private signal: AbortSignal) {}
+
   private timeOffset = 5 * 60 * 1000
 
   async fetchAll(duration: number, tvid: string) {
@@ -231,10 +219,10 @@ export class IqiyiBarrageFetcher {
     if (suffix.length < 4)
       return null
 
-    return requestWithRetry(async () => {
+    return requestWithRetry(this.signal, async () => {
       const path = `${suffix.slice(0, 2)}/${suffix.slice(2)}/${tvid}`
       const baseUrl = `https://cmts.iqiyi.com/bullet/${path}_300_${segment}.z`
-      const buffer: ArrayBuffer = await instance.get(baseUrl, { responseType: 'arraybuffer' })
+      const buffer: ArrayBuffer = await instance.get(baseUrl, { responseType: 'arraybuffer', signal: this.signal })
       const xml = inflateDeflateBuffer(buffer)
       return parseIqiyiBulletInfos(xml)
     })

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { Video } from '@/shared/models'
 
+import { Film } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { MessageType } from '@/message-type'
 import { Platform } from '@/shared/models'
@@ -146,8 +147,13 @@ function handleRename() {
 
 <template>
   <div :class="prefix">
-    <el-segmented v-model="activeMenu" :options="platformMenus" />
-    <el-scrollbar style="flex: 1;">
+    <div v-if="!platformMenus.length" class="crx-empty">
+      <el-icon><Film /></el-icon>
+      <strong>播放列表还是空的</strong>
+      <span>点开浏览器工具栏里的扩展图标，搜索并添加剧集。</span>
+    </div>
+    <el-segmented v-else v-model="activeMenu" :options="platformMenus" />
+    <el-scrollbar v-if="platformMenus.length">
       <div :class="`${prefix}__wrapper`">
         <template v-for="video in currMenuVideos" :key="video.id">
           <div v-if="renameId === video.id">
@@ -182,46 +188,3 @@ function handleRename() {
     </el-scrollbar>
   </div>
 </template>
-
-<style lang="scss">
-.crx-video-list {
-  display: flex;
-  flex-direction: column;
-  row-gap: 10px;
-  width: 100%;
-  height: 100%;
-
-  .el-segmented {
-    --el-segmented-item-selected-color: var(--el-text-color-primary);
-    --el-segmented-item-selected-bg-color: #ffd100;
-    --el-border-radius-base: 16px;
-
-    width: 100%;
-    padding-right: 10px;
-  }
-
-  &__wrapper {
-    display: grid;
-    gap: 10px;
-    grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
-
-    .el-button {
-      display: block;
-      padding: 5px;
-      margin: 0;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      overflow: hidden;
-
-      & > span {
-        display: inline;
-      }
-    }
-  }
-
-  .video-item {
-    position: relative;
-    user-select: none;
-  }
-}
-</style>

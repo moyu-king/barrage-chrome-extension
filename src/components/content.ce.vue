@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import type { MediaEventType } from 'danmaku'
 import type { Barrage, BarrageResponse, EmojiInfo, Episode, Video } from '@/shared/models'
 
 import {
+  Clock,
   CloseBold,
   Film,
   Operation,
@@ -15,12 +17,16 @@ import {
 } from '@element-plus/icons-vue'
 import Danmaku from 'danmaku'
 import { ElMessage, ElNotification } from 'element-plus'
+import { useBarrageTiming } from '@/hooks/useBarrageTiming'
 import { useCatchMoveMouse } from '@/hooks/useCatchMouseMove'
 import { useDraggableRail } from '@/hooks/useDraggableRail'
 import { useIframeMouseBridge } from '@/hooks/useIframeMouseBridge'
 import { MessageType } from '@/message-type'
+import { MAX_OFFSET_MS } from '@/shared/barrage-timing'
 import { Platform } from '@/shared/models'
 import { contentInjectionKey } from '@/symbol'
+import { BarrageCache } from '@/utils/barrage-cache'
+import { createBarrageClock, formatOffset, getOffsetShortcut } from '@/utils/barrage-clock'
 import { createDanmakuComments } from '@/utils/barrage-renderer'
 import {
   BASE_BARRAGE_SPEED,
@@ -28,8 +34,11 @@ import {
   filterBarragesForDisplay,
   MIN_BARRAGE_OPACITY,
   normalizeBarrageSettings,
+  prepareBarrages,
+  sampleBarrages,
 } from '@/utils/barrage-settings'
 import { resolveManualAddFromDocument } from '@/utils/manual-add'
+import { getPanelLayout } from '@/utils/panel-layout'
 import { buildVideoIdentityIndex, getVideoIdentity, hasIdentityOverlap } from '@/utils/video-identity'
 import EpisodeList from './episode-list.vue'
 import VideoList from './video-list.ce.vue'
@@ -44,8 +53,9 @@ const playbackVideoId = ref<number>()
 const selectedEpisode = ref<Episode | null>(null)
 const loadingVId = ref<string>()
 // 原始弹幕只整集替换。缓存、每条记录和引擎持有的 DOM 不参与深层响应式跟踪。
-const barragesMap = new Map<number, Map<string, readonly Barrage[]>>()
-const currentBarrages = shallowRef<readonly Barrage[]>([])
+const barrageCache = new BarrageCache()
+const currentBarrages = shallowRef(prepareBarrages([]))
+let pendingRequest: string | undefined
 let episodeRequest = 0
 let disposed = false
 
@@ -98,10 +108,15 @@ function ensureActiveMenu() {
 function upsertVideo(video: Video, renamed = false) {
   libraryRevision++
   const idx = videos.value.findIndex(v => v.id === video.id)
-  if (idx >= 0)
+  if (idx >= 0) {
+    const saved = videos.value[idx].timing
+    if (saved && saved.revision > (video.timing?.revision ?? 0))
+      video.timing = saved
     videos.value.splice(idx, 1, video)
-  else if (!renamed)
+  }
+  else if (!renamed) {
     videos.value.push(video)
+  }
 
   if (!renamed)
     activeMenu.value = video.platform
@@ -116,17 +131,19 @@ function removeVideo(id: number) {
     clearEpisode()
   episodesMap.value.delete(id)
   emojiMap.value.delete(id)
-  barragesMap.delete(id)
+  barrageCache.deleteVideo(id)
   ensureActiveMenu()
 }
 
 /* ==================== 弹幕容器 ==================== */
 let danmaku: Danmaku | null = null
 let specialDanmaku: Danmaku | null = null
+let barrageClock: ReturnType<typeof createBarrageClock> | null = null
 
 const dialog = ref<HTMLElement>()
 const scrollBarrageEl = ref<HTMLElement>()
 const specialBarrageEl = ref<HTMLElement>()
+const showAddPanel = ref(false)
 const initialized = ref(false)
 const isCustomPlay = ref(false) // 播放模式，自动/自定义
 const isEpisodeOrderDesc = ref(false) // 剧集列表排序，正序/倒序
@@ -191,7 +208,6 @@ const densityLevel = computed(() => {
  * 不能用 class extends EventTarget —— reactive() 的 Proxy 会破坏 EventTarget 的内部槽，
  * dispatchEvent 会抛 Illegal invocation。下面这些方法不依赖 this，可以安全放进 reactive 对象。
  */
-type MediaEventType = 'play' | 'pause' | 'seeking'
 type MediaEventHandler = () => void
 
 const mediaListeners = new Map<MediaEventType, Set<MediaEventHandler>>()
@@ -258,6 +274,48 @@ const totalDuration = computed(() => {
 
 const canControl = computed(() => isCustomPlay.value && !playLoading.value && totalDuration.value > 0)
 
+/* ==================== 时间偏移 ==================== */
+const timingOpen = ref(false)
+const { offsetMs, seriesMs, hasOverrides, episodeLabel, setOffset, syncTiming } = useBarrageTiming(
+  videoMap,
+  playbackVideoId,
+  selectedEpisode,
+  (message, error) => ElMessage({ message, type: error ? 'error' : 'success', appendTo: dialog.value }),
+)
+const canAdjust = computed(() => !!episodeLabel.value && !playLoading.value)
+const offsetToast = ref('')
+let toastTimer: ReturnType<typeof setTimeout> | undefined
+let shortcutFrame: Document | null = null
+
+watch(offsetMs, value => barrageClock?.setOffset(value), { flush: 'sync' })
+
+function adjustOffset(delta: number) {
+  if (canAdjust.value)
+    setOffset(offsetMs.value + delta)
+}
+
+function bindShortcutFrame(doc?: Document) {
+  shortcutFrame?.removeEventListener('keydown', handleOffsetShortcut, true)
+  shortcutFrame = doc && doc !== document ? doc : null
+  shortcutFrame?.addEventListener('keydown', handleOffsetShortcut, true)
+}
+
+function handleOffsetShortcut(event: KeyboardEvent) {
+  if (!canAdjust.value || showAddPanel.value)
+    return
+  const delta = getOffsetShortcut(event)
+  if (!delta)
+    return
+  event.preventDefault()
+  event.stopPropagation()
+  adjustOffset(delta)
+  clearTimeout(toastTimer)
+  offsetToast.value = `弹幕偏移 ${formatOffset(offsetMs.value)} 秒`
+  toastTimer = setTimeout(() => {
+    offsetToast.value = ''
+  }, 1200)
+}
+
 const displayMinute = computed(() => Math.floor(fakeMedia.currentTime / 60))
 const displaySecond = computed(() => Math.floor(fakeMedia.currentTime % 60))
 
@@ -300,6 +358,7 @@ let fullscreenFrame: number | undefined
 
 function stopFullscreenEffects() {
   stopMouseBridge()
+  bindShortcutFrame()
   close()
   if (fullscreenFrame !== undefined) {
     cancelAnimationFrame(fullscreenFrame)
@@ -335,6 +394,7 @@ function handleFullscreenChange() {
       video && start(video)
       // 替 element-plus 把 iframe 里的鼠标事件转投到顶层 window，见 useIframeMouseBridge
       startMouseBridge(iframeDoc, root)
+      bindShortcutFrame(iframeDoc)
     }
     else if (canHostChildren(fullscreenElement)) {
       fullscreenElement.appendChild(root)
@@ -374,12 +434,22 @@ watch(isMoving, (moving) => {
 // DOM 尺寸不是响应式依赖。每次创建实例前读取实际舞台，避免复用上一次布局的轨道。
 const stageWidth = ref(0)
 const stageHeight = ref(0)
-const barrageFilterGroup = computed(() => filterBarragesForDisplay(
+const sampledBarrages = computed(() => sampleBarrages(
   currentBarrages.value,
+  currentPlatform.value,
+  barrageSettings.density,
+))
+let measuredWidths = new WeakMap<Barrage, number>()
+watch(() => barrageSettings.fontSize, () => {
+  measuredWidths = new WeakMap()
+}, { flush: 'sync' })
+const barrageFilterGroup = computed(() => filterBarragesForDisplay(
+  sampledBarrages.value,
   currentPlatform.value,
   barrageLayout.value,
   stageWidth.value,
   stageHeight.value,
+  measuredWidths,
 ))
 
 function initDanmaku() {
@@ -388,25 +458,25 @@ function initDanmaku() {
 
   stageWidth.value = scrollBarrageEl.value.clientWidth
   stageHeight.value = scrollBarrageEl.value.clientHeight
-  let media: HTMLMediaElement | undefined | null
+  let video: HTMLMediaElement | undefined | null
 
   if (!isCustomPlay.value) {
-    media = document.querySelector('video')
+    video = document.querySelector('video')
 
     // 如果页面中未存在video元素，再从iframe中找
-    if (!media) {
+    if (!video) {
       const iframes = document.querySelectorAll('iframe')
 
       for (const iframe of iframes) {
-        media = iframe?.contentDocument?.body.querySelector('video')
+        video = iframe.contentDocument?.body?.querySelector('video')
 
-        if (media) {
+        if (video) {
           break
         }
       }
     }
 
-    if (!media) {
+    if (!video) {
       ElNotification({
         title: '自动播放模式失效',
         message: '未能识别页面中的视频播放器，已暂时切换至自定义播放模式。',
@@ -416,8 +486,7 @@ function initDanmaku() {
     }
   }
 
-  if (!media) {
-    media = fakeMedia as unknown as HTMLMediaElement
+  if (!video) {
     // 仅本页降级，不能经 setCustomPlay 持久化或递归初始化。
     isCustomPlay.value = true
   }
@@ -426,6 +495,11 @@ function initDanmaku() {
   clearMediaListeners()
   // 唯一写点，必须在构造之前：库据 media.paused 决定是否自动 seek + 开播
   fakeMedia.paused = !isPlaying.value
+  // 普通同源 iframe 的键盘事件同样不会冒泡到顶层文档。
+  const uiDoc = dialog.value?.ownerDocument
+  bindShortcutFrame(uiDoc && uiDoc !== document ? uiDoc : video?.ownerDocument)
+  barrageClock = createBarrageClock(video ?? fakeMedia, offsetMs.value)
+  const { media } = barrageClock
 
   // 库会在 comment 上保存节点和位置，每个实例独占一份，不在 computed 中缓存它们。
   const { scroll, special } = createDanmakuComments(
@@ -457,6 +531,8 @@ function destroyInstances() {
   danmaku = null
   specialDanmaku?.destroy()
   specialDanmaku = null
+  barrageClock = null
+  bindShortcutFrame()
 }
 
 /** 完全停止：停表 + 暂停态 + 销毁实例 + 可选复位时间 */
@@ -614,7 +690,7 @@ function stepTime(delta: number) {
 
 function handleReset() {
   destroyDanmaku() // 停表 + 暂停 + 归零
-  initDanmaku() // 用 barragesMap 缓存重建，停在 0:00 暂停
+  initDanmaku() // 保留当前剧集，停在 0:00 暂停
 }
 
 function handleSliderInput(value: number | number[]) {
@@ -650,13 +726,30 @@ function handleSecondChange(val?: number) {
 
 /* ==================== 弹幕加载 ==================== */
 
-function clearEpisode() {
+async function cancelRequest(requestId: string, switching: boolean) {
+  try {
+    await chrome.runtime.sendMessage({ type: MessageType.CANCEL_BARRAGES, requestId, switching })
+  }
+  catch {
+    // 扩展升级或页面离开时通道可能已关闭；请求序号仍会挡住过期结果。
+  }
+}
+
+// 悬浮条的“重置弹幕”清空选择和在途请求，控制栏的 handleReset 仅回到本集起点。
+function clearEpisode(switching = false) {
   episodeRequest++
+  clearTimeout(toastTimer)
+  offsetToast.value = ''
+  if (pendingRequest) {
+    const requestId = pendingRequest
+    pendingRequest = undefined
+    void cancelRequest(requestId, switching)
+  }
   destroyDanmaku()
   loadingVId.value = undefined
   selectedEpisode.value = null
   playbackVideoId.value = undefined
-  currentBarrages.value = []
+  currentBarrages.value = prepareBarrages([])
 }
 
 async function selectEpisode(episode: Episode) {
@@ -667,19 +760,23 @@ async function selectEpisode(episode: Episode) {
   if (!video || disposed)
     return
 
-  clearEpisode()
+  if (playLoading.value && playbackVideoId.value === id && loadingVId.value === episode.vid)
+    return
+
+  clearEpisode(true)
   const request = episodeRequest
   const { vid, duration } = episode
   playbackVideoId.value = id
   selectedEpisode.value = episode
-  const cache = barragesMap.get(id) ?? new Map<string, readonly Barrage[]>()
-  let data = cache.get(vid)
+  let data = barrageCache.get(id, vid)
   if (!data) {
     loadingVId.value = vid
+    pendingRequest = `${Date.now()}:${request}`
     let response: BarrageResponse | undefined
     try {
       response = await chrome.runtime.sendMessage({
         type: MessageType.GET_BARRAGES,
+        requestId: pendingRequest,
         params: { vid, duration, platform: video.platform },
       })
     }
@@ -689,19 +786,19 @@ async function selectEpisode(episode: Episode) {
     if (request !== episodeRequest)
       return
 
+    pendingRequest = undefined
     loadingVId.value = undefined
     if (response?.status !== 1 || !Array.isArray(response.data)) {
       clearEpisode()
-      ElMessage.error({ message: '弹幕获取失败，请重新选择本集重试', appendTo: dialog.value })
+      ElMessage.error({ message: response?.message || '弹幕获取失败，请重新选择本集重试', appendTo: dialog.value })
       return
     }
-    data = response.data
+    data = prepareBarrages(response.data)
     if (response.partial) {
       ElMessage.warning({ message: '部分弹幕未能加载，重新选择本集可重试', appendTo: dialog.value })
     }
     else {
-      cache.set(vid, data)
-      barragesMap.set(id, cache)
+      barrageCache.set(id, vid, data)
     }
   }
 
@@ -721,7 +818,7 @@ function setCustomPlay(custom: boolean) {
 
   destroyDanmaku()
   // 加载中只更新模式。唯一的选集请求完成时会按最新模式初始化，不再并发加载同一集。
-  if (!playLoading.value && (!custom || selectedEpisode.value))
+  if (!playLoading.value && selectedEpisode.value)
     initDanmaku()
 }
 
@@ -753,14 +850,10 @@ function toggleSettingsPanel() {
 }
 
 /* ==================== 悬浮条拖拽 ==================== */
-const PANEL_OFFSET = 51 // 面板与悬浮条的间距，与 content.ce.scss 里的 top: 51px 对齐
-const PANEL_HEIGHT = 500 // 播放列表固定 500px，设置面板内容撑开约 480px，取大者判定
-const PANEL_MARGIN = 8
-
 const railEl = ref<HTMLElement | null>(null)
 const bubbleSide = ref<'left' | 'right'>('right')
 const bubbleTop = ref<number | null>(null) // px；null 表示沿用 CSS 里的默认 18%
-const panelAbove = ref(false)
+const panelLayout = shallowRef(getPanelLayout(0, 38, 424, 600))
 
 const {
   isDragging: isDraggingBubble,
@@ -781,7 +874,7 @@ const {
     bubbleSide.value = x + railWidth / 2 < viewWidth / 2 ? 'left' : 'right'
     bubbleTop.value = y
     chrome.storage.local.set({ floatBubblePosition: { side: bubbleSide.value, top: y } })
-    refreshPanelAbove()
+    nextTick(refreshPanelAbove)
   },
 })
 
@@ -809,16 +902,13 @@ function restoreBubblePosition(value?: { side?: unknown, top?: unknown } | null)
   bubbleTop.value = value.top
 }
 
-/** 悬浮条偏低时把面板翻到上方，否则 500px 高的播放列表会掉出视口底部 */
 function refreshPanelAbove() {
   const rail = railEl.value
   if (!rail)
     return
-
-  const { clientHeight } = rail.ownerDocument.documentElement
-  const bottom = rail.getBoundingClientRect().bottom
-
-  panelAbove.value = bottom + PANEL_OFFSET + PANEL_HEIGHT + PANEL_MARGIN > clientHeight
+  const { clientWidth, clientHeight } = rail.ownerDocument.documentElement
+  const { top, bottom } = rail.getBoundingClientRect()
+  panelLayout.value = getPanelLayout(top, bottom, clientWidth, clientHeight)
 }
 
 function saveBarrageSettings() {
@@ -887,7 +977,7 @@ function handleViewportResize() {
 }
 
 /* ==================== 添加视频 ==================== */
-const showAddPanel = ref(false)
+const savingVideo = ref(false)
 const formData = reactive({
   name: '',
   params: {} as Record<string, any>,
@@ -901,6 +991,9 @@ const addPanelDuplicated = computed(() => (
 ))
 
 function saveVideo() {
+  if (savingVideo.value || addPanelDuplicated.value || !formData.name.trim())
+    return
+  savingVideo.value = true
   chrome.runtime.sendMessage({
     type: MessageType.CREATE_VIDEO,
     data: {
@@ -909,28 +1002,19 @@ function saveVideo() {
       params: formData.params,
     },
   }, (response) => {
+    savingVideo.value = false
     const appendTo = dialog.value
-
     const failed = chrome.runtime.lastError || response?.status !== 1 || !response.data
     if (disposed)
       return
-    if (!failed) {
-      upsertVideo(response.data)
-
-      ElMessage({
-        type: 'success',
-        message: '添加成功!',
-        appendTo,
-      })
-    }
-    else {
-      ElMessage({
-        type: 'error',
-        message: '添加失败！',
-        appendTo,
-      })
+    if (failed) {
+      getVideos()
+      ElMessage.error({ message: response?.message || '添加失败，请重试', appendTo })
+      return
     }
 
+    upsertVideo(response.data)
+    ElMessage.success({ message: '添加成功', appendTo })
     showAddPanel.value = false
   })
 }
@@ -946,12 +1030,19 @@ const handleMessage: Parameters<typeof chrome.runtime.onMessage.addListener>[0] 
   }
 
   if (message.type === MessageType.SYNC_CONTENT_DATA) {
-    if (typeof message.deletedId === 'number')
+    if (typeof message.timingId === 'number' && message.timing) {
+      libraryRevision++
+      syncTiming(message.timingId, message.timing)
+    }
+    else if (typeof message.deletedId === 'number') {
       removeVideo(message.deletedId)
-    else if (message.video?.id != null)
+    }
+    else if (message.video?.id != null) {
       upsertVideo(message.video, message.renamed)
-    else
+    }
+    else {
       getVideos()
+    }
     return
   }
 
@@ -975,9 +1066,14 @@ const handleMessage: Parameters<typeof chrome.runtime.onMessage.addListener>[0] 
 
 watch(selectedVideoId, (id) => {
   // 自动模式允许浏览别的剧，但已离开的列表不能再提交未完成的选集请求。
-  if (id == null && (isCustomPlay.value || playLoading.value))
+  if ((playLoading.value && id !== playbackVideoId.value) || (id == null && isCustomPlay.value))
     clearEpisode()
 }, { flush: 'sync' })
+
+function cancelPendingEpisode() {
+  if (pendingRequest)
+    clearEpisode()
+}
 
 const stageObserver = new ResizeObserver(handleViewportResize)
 
@@ -987,7 +1083,9 @@ onMounted(() => {
   uiRoot = shadow?.host.parentElement ?? null
   chrome.runtime.onMessage.addListener(handleMessage)
   document.addEventListener('fullscreenchange', handleFullscreenChange)
+  document.addEventListener('keydown', handleOffsetShortcut, true)
   window.addEventListener('resize', handleViewportResize)
+  window.addEventListener('pagehide', cancelPendingEpisode)
   document.addEventListener('visibilitychange', handleVisibilityChange)
   getVideos()
   if (scrollBarrageEl.value)
@@ -1002,7 +1100,9 @@ onBeforeUnmount(() => {
   disposed = true
   chrome.runtime.onMessage.removeListener(handleMessage)
   document.removeEventListener('fullscreenchange', handleFullscreenChange)
+  document.removeEventListener('keydown', handleOffsetShortcut, true)
   window.removeEventListener('resize', handleViewportResize)
+  window.removeEventListener('pagehide', cancelPendingEpisode)
   document.removeEventListener('visibilitychange', handleVisibilityChange)
   stageObserver.disconnect()
   stopRailDrag()
@@ -1036,7 +1136,7 @@ provide(contentInjectionKey, {
     part="wrapper"
     popover="manual"
   >
-    <Transition :name="panelTransition" mode="out-in">
+    <Transition :name="panelTransition" mode="out-in" @after-enter="refreshPanelAbove">
       <div
         v-if="initialized"
         ref="railEl"
@@ -1047,16 +1147,18 @@ provide(contentInjectionKey, {
             'is-left': bubbleSide === 'left',
             'is-right': bubbleSide === 'right',
             'is-dragging': isDraggingBubble,
-            'is-panel-above': panelAbove,
+            'is-panel-above': panelLayout.flip,
+            'is-panel-sheet': panelLayout.sheet,
             // 拖拽中必须排除：preventDefault 抑制了 compatibility mouse events，
             // 全屏下 isMoving 会因为收不到 mousemove 而在 3s 后衰减，悬浮条会当场消失
             'idle-fullscreen': !isMoving && isFullscreen && !showPopup && !showSettings
               && !isDraggingBubble,
           },
         ]"
-        :style="railStyle"
+        :style="[railStyle, panelLayout.style]"
         @pointerdown="handleRailPointerDown"
         @click.capture="handleRailClickCapture"
+        @transitionend.self="refreshPanelAbove"
       >
         <div
           class="crx-float-bubble"
@@ -1075,7 +1177,7 @@ provide(contentInjectionKey, {
                 <span v-if="!isCustomPlay">A</span>
                 <template v-else>
                   <Transition name="zoom-in" mode="out-in">
-                    <span v-if="showPopup">C</span>
+                    <span v-if="!showPopup || !selectedEpisode">C</span>
                     <span v-else style="transform: scale(0.9)">{{ formatTime(fakeMedia.currentTime) }}</span>
                   </Transition>
                 </template>
@@ -1083,7 +1185,7 @@ provide(contentInjectionKey, {
             </template>
           </Transition>
         </div>
-        <el-icon title="重置弹幕" @click="destroyDanmaku()">
+        <el-icon title="重置弹幕" @click="clearEpisode()">
           <Refresh />
         </el-icon>
         <el-icon
@@ -1104,12 +1206,13 @@ provide(contentInjectionKey, {
           <div v-if="showPopup" :class="`${prefix}-popup`">
             <div :class="`${prefix}-popup__header`">
               <div :class="`${prefix}-popup__title`">
-                <el-icon size="16" style="margin-top: 1px">
+                <el-icon size="16">
                   <Film />
                 </el-icon>
                 <span>播放列表</span>
+                <span v-if="videos.length" class="crx-count">{{ videos.length }} 部</span>
               </div>
-              <el-icon class="close-icon" @click="closePopup">
+              <el-icon class="close-icon" title="关闭播放列表" @click="closePopup">
                 <CloseBold />
               </el-icon>
             </div>
@@ -1133,7 +1236,7 @@ provide(contentInjectionKey, {
                 />
               </Transition>
             </div>
-            <div v-if="isCustomPlay" :class="`${prefix}-popup__control`">
+            <div v-if="isCustomPlay && selectedVideoId" :class="`${prefix}-popup__control`">
               <div :class="`${prefix}-popup__transport`">
                 <el-button
                   :class="{ active: loopEnabled }"
@@ -1214,7 +1317,6 @@ provide(contentInjectionKey, {
                 <span :class="`${prefix}-popup__duration`">/ {{ formatTime(totalDuration) }}</span>
               </div>
             </div>
-            <div v-else />
           </div>
         </Transition>
         <Transition :name="panelTransition">
@@ -1222,15 +1324,57 @@ provide(contentInjectionKey, {
             <div :class="`${prefix}-settings__header`">
               <div :class="`${prefix}-settings__title`">
                 <el-icon size="16">
-                  <Setting />
+                  <Clock v-if="timingOpen" />
+                  <Setting v-else />
                 </el-icon>
-                <span>弹幕设置</span>
+                <span>{{ timingOpen ? '时间偏移' : '弹幕设置' }}</span>
               </div>
-              <el-icon class="close-icon" @click="showSettings = false">
+              <button class="crx-timing-switch" type="button" :aria-pressed="timingOpen" @click="timingOpen = !timingOpen">
+                <el-icon><Setting v-if="timingOpen" /><Clock v-else /></el-icon>
+                {{ timingOpen ? '显示设置' : '时间偏移' }}
+                <span v-if="!timingOpen && offsetMs">{{ formatOffset(offsetMs) }}s</span>
+              </button>
+              <el-icon class="close-icon" title="关闭弹幕设置" @click="showSettings = false">
                 <CloseBold />
               </el-icon>
             </div>
-            <div :class="`${prefix}-settings__body`">
+            <section v-if="timingOpen" class="crx-content-settings__body crx-timing">
+              <template v-if="canAdjust">
+                <div class="crx-timing__episode" :title="episodeLabel">
+                  {{ episodeLabel }}
+                </div>
+                <div class="crx-timing__readout" aria-live="polite">
+                  <strong>{{ formatOffset(offsetMs) }}</strong> 秒
+                  <span>{{ offsetMs < 0 ? '弹幕提前' : offsetMs > 0 ? '弹幕延后' : '无偏移' }}</span>
+                </div>
+                <div v-for="direction in [-1, 1]" :key="direction" class="crx-timing__steps">
+                  <span>{{ direction === -1 ? '提前' : '延后' }}</span>
+                  <button
+                    v-for="step in [100, 1000, 10000]" :key="step"
+                    type="button"
+                    :disabled="offsetMs * direction >= MAX_OFFSET_MS"
+                    :aria-label="`弹幕${direction === -1 ? '提前' : '延后'} ${step / 1000} 秒`"
+                    @click="adjustOffset(direction * step)"
+                  >
+                    {{ direction === -1 ? '−' : '+' }}{{ step / 1000 }}s
+                  </button>
+                </div>
+                <div class="crx-timing__scope">
+                  <span>全剧默认 {{ formatOffset(seriesMs) }} 秒</span>
+                  <button v-if="offsetMs !== seriesMs" type="button" @click="setOffset(seriesMs)">
+                    跟随全剧
+                  </button>
+                  <span v-else>已跟随</span>
+                </div>
+                <p>微调只影响本集。应用到全剧将覆盖其他集的偏移设置。</p>
+                <p><kbd>Alt</kbd> + <kbd>,</kbd> 提前，<kbd>Alt</kbd> + <kbd>.</kbd> 延后，每次 0.1 秒。加按 <kbd>Shift</kbd> 每次调整 1 秒。</p>
+              </template>
+              <div v-else class="crx-timing__empty">
+                <el-icon><Clock /></el-icon>
+                {{ playLoading ? '弹幕加载中…' : '请先在播放列表中选择一集' }}
+              </div>
+            </section>
+            <div v-else :class="`${prefix}-settings__body`">
               <div :class="`${prefix}-settings__item`">
                 <div :class="`${prefix}-settings__label`">
                   <span>播放速度</span>
@@ -1325,7 +1469,15 @@ provide(contentInjectionKey, {
                 </template>
               </div>
             </div>
-            <div :class="`${prefix}-settings__footer`">
+            <div v-if="timingOpen && canAdjust" class="crx-content-settings__footer crx-timing-actions">
+              <el-button size="small" :disabled="offsetMs === 0" @click="setOffset(0)">
+                本集归零
+              </el-button>
+              <el-button type="primary" size="small" :disabled="!hasOverrides" @click="setOffset(offsetMs, 'series')">
+                应用到全剧
+              </el-button>
+            </div>
+            <div v-else-if="!timingOpen" :class="`${prefix}-settings__footer`">
               <el-button size="small" @click="resetBarrageSettings">
                 恢复默认
               </el-button>
@@ -1334,13 +1486,17 @@ provide(contentInjectionKey, {
         </Transition>
       </div>
     </Transition>
+    <div v-if="offsetToast" class="crx-offset-toast" role="status">
+      {{ offsetToast }}
+    </div>
     <div ref="scrollBarrageEl" class="crx-barrage-scroll" :style="barrageContainerStyle" />
     <div ref="specialBarrageEl" class="crx-barrage-custom" :style="{ opacity: barrageOpacity }" />
     <el-dialog
       v-model="showAddPanel"
+      class="crx-add-dialog"
       :lock-scroll="false"
       title="添加视频"
-      width="500"
+      width="min(410px, calc(100% - 24px))"
       align-center
     >
       <div class="add-panel-item">
@@ -1357,7 +1513,7 @@ provide(contentInjectionKey, {
           <el-button @click="showAddPanel = false">
             取消
           </el-button>
-          <el-button type="primary" :disabled="addPanelDuplicated" @click="saveVideo">
+          <el-button type="primary" :loading="savingVideo" :disabled="addPanelDuplicated || !formData.name.trim()" @click="saveVideo">
             保存
           </el-button>
         </div>

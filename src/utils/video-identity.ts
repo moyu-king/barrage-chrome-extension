@@ -25,16 +25,15 @@ const PLATFORM_ID_KEYS: Record<Platform, readonly string[]> = {
  * `'0'` 一并丢弃是防御性的：拿不到真实 id 时宁可漏判重复，也不能让两条无关的
  * 视频靠同一个垃圾值命中。
  */
-function toToken(platform: Platform, value: unknown): string | null {
+export function normalizeVideoId(value: unknown): string | null {
   if (typeof value !== 'string' && typeof value !== 'number')
     return null
 
   const id = String(value).trim()
-  if (!id || id === '0')
+  if (!id || id === '0' || (typeof value === 'number' && !Number.isFinite(value)))
     return null
 
-  // 带上平台：腾讯的 vid 与爱奇艺的 vid 不是一个命名空间，数字 id 也可能跨平台撞车
-  return `${platform}:${id}`
+  return id
 }
 
 /**
@@ -49,10 +48,10 @@ export function getVideoIdentity(platform: Platform, params?: Record<string, any
     return tokens
 
   for (const key of keys) {
-    const token = toToken(platform, params?.[key])
-
-    if (token)
-      tokens.add(token)
+    const id = normalizeVideoId(params?.[key])
+    // 剧 ID 与单集 ID 不是同一个命名空间，即使恰好同号也不能匹配。
+    if (id)
+      tokens.add(`${platform}:${key}:${id}`)
   }
 
   return tokens

@@ -11,9 +11,23 @@ export interface Video {
   name: string
   platform: Platform
   params: Record<string, any>
+  timing?: BarrageTiming
 }
 
-export type VideoCreateOpt = Omit<Video, 'id'>
+export type VideoCreateOpt = Omit<Video, 'id' | 'timing'>
+
+export interface BarrageTiming {
+  revision: number
+  seriesMs: number
+  byEpisode: Record<string, number>
+}
+
+export interface TimingEdit {
+  id: number
+  vid: string
+  offsetMs: number
+  scope: 'episode' | 'series'
+}
 
 export interface Episode {
   vid: string

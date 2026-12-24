@@ -1,12 +1,13 @@
 {
   "name": "barrage-extension",
   "type": "module",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "private": true,
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "test": "tsx --tsconfig tsconfig.app.json --test tests/stability.test.ts",
     "lint": "eslint",
     "lint:fix": "eslint --fix",
     "protoc": "tsx scripts/protoc.ts"

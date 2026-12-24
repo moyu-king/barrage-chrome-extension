@@ -23,4 +23,7 @@ export default antfu({
     '**/CHANGELOG.md',
     '**/{package-lock.json,pnpm-lock.yaml,yarn.lock}',
   ],
+}, {
+  files: ['tests/**/*.test.ts'],
+  rules: { 'test/no-import-node-test': 'off' },
 })

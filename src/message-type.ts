@@ -14,4 +14,6 @@ export enum MessageType {
   SEARCH_VIDEO,
   /** popup → 内容脚本：弹出「添加当前页面」确认框（解析在页面里做，爱奇艺需要 DOM） */
   OPEN_ADD_PANEL,
+  CANCEL_BARRAGES,
+  SET_BARRAGE_OFFSET,
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { SearchResult, Video, VideoCreateOpt } from '@/shared/models'
-import { Loading, Search } from '@element-plus/icons-vue'
+import { ArrowRightBold, Loading, Search } from '@element-plus/icons-vue'
 import { MessageType } from '@/message-type'
 import { Platform } from '@/shared/models'
 import { isSearchResultValid } from '@/shared/search'
@@ -107,6 +107,8 @@ function metaText(result: SearchResult): string {
 }
 
 function resetResults() {
+  searchSeq++
+  searching.value = false
   results.value = []
   searched.value = false
   errorMsg.value = ''
@@ -215,6 +217,7 @@ async function addVideo(result: SearchResult) {
     ElMessage.success('添加成功')
   }
   else {
+    loadVideos()
     ElMessage.error(res.message || '添加失败')
   }
 }
@@ -257,18 +260,18 @@ function handlePageAdd() {
     <div class="search-panel__input">
       <el-input
         v-model="keyword"
-        placeholder="搜索剧集 / 系列..."
+        :placeholder="`搜索 ${platformLabel(selectedPlatform)} 剧集`"
         clearable
         :disabled="searching"
         @keyup.enter="doSearch"
       >
+        <template #prefix>
+          <el-icon><Search /></el-icon>
+        </template>
         <template #suffix>
-          <el-icon
-            style="cursor: pointer"
-            @click="doSearch"
-          >
-            <Search />
-          </el-icon>
+          <button type="button" aria-label="搜索剧集" :disabled="searching" @click="doSearch">
+            <el-icon><ArrowRightBold /></el-icon>
+          </button>
         </template>
       </el-input>
     </div>
@@ -302,10 +305,14 @@ function handlePageAdd() {
         </div>
 
         <div v-if="!searched && !searching && !showPageCard" class="search-panel__empty">
-          <el-icon size="40" color="#ccc">
-            <Search />
-          </el-icon>
-          <span>请输入关键词搜索</span>
+          <div class="glass-art" aria-hidden="true">
+            <div class="glass-art__video" />
+            <div class="glass-art__chat">
+              <i /><i /><i />
+            </div>
+          </div>
+          <strong>搜索想看的剧集</strong>
+          <span>选好平台，输入剧名即可添加弹幕</span>
         </div>
 
         <div v-if="searching" class="search-panel__empty">
@@ -363,136 +370,3 @@ function handlePageAdd() {
     </div>
   </div>
 </template>
-
-<style lang="scss">
-.search-panel {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  gap: 10px;
-
-  &__platform {
-    display: flex;
-    justify-content: center;
-  }
-
-  &__input {
-    flex-shrink: 0;
-  }
-
-  &__results {
-    flex: 1;
-    overflow: hidden;
-    margin-right: -15px;
-  }
-
-  &__empty {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    padding: 40px 15px;
-    color: #999;
-    font-size: 14px;
-  }
-
-  &__list {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding-right: 15px;
-  }
-}
-
-.search-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px;
-  border: 1px solid rgba(#000, 8%);
-  border-radius: 8px;
-  transition: border-color 0.2s;
-
-  &:hover {
-    border-color: rgba(#000, 15%);
-  }
-
-  &__cover {
-    flex-shrink: 0;
-    width: 48px;
-    height: 64px;
-    border-radius: 4px;
-    overflow: hidden;
-    background: #f0f0f0;
-
-    img {
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-    }
-  }
-
-  &__info {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  &__title {
-    font-size: 13px;
-    font-weight: 600;
-    line-height: 1.3;
-    color: rgba(#000, 80%);
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-    word-break: break-all;
-  }
-
-  &__meta {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-
-  &__sub {
-    font-size: 11px;
-    color: #999;
-  }
-
-  &__tag {
-    display: inline-block;
-    width: fit-content;
-    font-size: 11px;
-    padding: 1px 6px;
-    border-radius: 4px;
-    color: #fff;
-
-    &--2 {
-      background: #fb7299;
-    }
-
-    &--1 {
-      background: #12b7f5;
-    }
-
-    &--3 {
-      background: #00be06;
-    }
-  }
-}
-
-.search-loading {
-  animation: rotate 2s linear infinite;
-}
-
-@keyframes rotate {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
-</style>

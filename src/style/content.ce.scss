@@ -26,424 +26,91 @@
   @extend :root;
 }
 
-@mixin box-modifier {
-  box-shadow: 1px 1px 12px rgba(0, 0, 0, 15%);
-  border: 1px solid rgba(0, 0, 0, 10%);
-}
-
+// 模糊层放在独立伪元素上，不能给拖拽祖先设置 transform、overflow 或 touch-action。
 .crx-content {
-  @include box-modifier;
-  position: fixed;
-  // 尺寸必须显式声明 border-box 并从这里派生：shadow tree 里没有全局 box-sizing 重置
-  // （见 common.scss），默认的 content-box 会让 width 只是内容宽，实际占位还要加上
-  // padding 和 border —— 停靠公式拿它算 left 就会把悬浮条推到视口外，
-  // 有竖直滚动条时右侧图标正好被滚动条盖住一截。
-  box-sizing: border-box;
-  --crx-rail-w: 142px; // 与原 content-box 的 width:130 + padding:0 5px + border:1px 等宽
-  --crx-rail-h: 38px; // 同上：原 height:36 + border:1px
-  // 两个停靠方向都只用 left 表达：拖拽时是内联 left: <px>，吸附后是这里的 calc()，
-  // 两边同为 <length> 才能让吸附过程走 transition（right 与 auto 之间无法插值）。
-  --crx-rail-dock: calc(100% - var(--crx-rail-w)); // 完全展开时悬浮条的 left
-  --crx-rail-dir: 1; // 右停靠：向左为负、向右为正，收起即朝停靠边外移
-  --crx-rail-peek: 92px; // 收起时移出视口的距离，留下 50px 可见
-  --crx-rail-peek-idle: 72px; // 全屏闲置时收得更深
+  @include typeface;
+  --crx-rail-w: 142px;
+  --crx-rail-h: 38px;
+  --crx-rail-dock: calc(100% - var(--crx-rail-w));
+  --crx-rail-dir: 1;
+  --crx-rail-peek: 92px;
+  --crx-rail-peek-idle: 72px;
   --crx-rail-offset: var(--crx-rail-peek);
+  position: fixed;
   top: clamp(0px, var(--crx-rail-top, 18%), calc(100% - var(--crx-rail-h)));
   left: calc(var(--crx-rail-dock) + var(--crx-rail-dir) * var(--crx-rail-offset));
   z-index: 99999;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  box-sizing: border-box;
   width: var(--crx-rail-w);
   height: var(--crx-rail-h);
   padding: 0 5px;
-  background-color: #fff;
-  border-radius: 16px 0 0 16px;
+  border: 1px solid transparent;
+  border-radius: 22px 0 0 22px;
+  opacity: 0.84;
   user-select: none;
-  color: #fff;
-  opacity: 70%;
-  transition: opacity 300ms ease, left 300ms ease, top 300ms ease;
+  transition: opacity 180ms ease, left 260ms cubic-bezier(.2,.72,.22,1), top 240ms ease;
+
+  &::before {
+    @include glass;
+    content: '';
+    position: absolute;
+    inset: -1px;
+    z-index: -1;
+    pointer-events: none;
+    border-radius: inherit;
+    box-shadow: inset 0 1px 0 white, 0 4px 18px #0e1b4242;
+  }
 
   &.is-left {
     --crx-rail-dock: 0px;
     --crx-rail-dir: -1;
-    border-radius: 0 16px 16px 0;
-
-    // 内部布局也镜像：气泡挪到贴着停靠边的一侧（悬浮条右端），收起时才和右停靠
-    // 一样「探出彩色气泡」而不是探出一截图标 —— 气泡是拖拽把手，探出来才好直接抓。
     flex-direction: row-reverse;
-
-    // 面板镜像到左侧展开
-    .crx-content-popup,
-    .crx-content-settings {
-      right: auto;
-      left: 15px;
-    }
+    border-radius: 0 22px 22px 0;
+    .crx-content-popup, .crx-content-settings { right: auto; left: 11px; }
   }
 
-  // 只在下面这些状态里改 --crx-rail-offset、在基类里消费，避免与 .is-left
-  // 抢同一条 left 声明（两条规则同为 0,2,0 特指度，只能靠源码顺序决胜）。
-  &.active,
-  &:hover {
-    --crx-rail-offset: 0px;
-    opacity: 100%;
-  }
-
-  &.idle-fullscreen {
-    --crx-rail-offset: var(--crx-rail-peek-idle);
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  // 拖拽中由内联 left/top 接管定位，过渡必须关掉
-  &.is-dragging {
-    transition: none;
-  }
-
-  // 悬浮条位置偏低时面板翻到上方，否则固定 500px 高的播放列表会掉出视口底部。
-  // 这里的 100% 解析为悬浮条自身高度（36px），故等价于 top: 51px 的镜像。
+  &.active, &:hover, &:focus-within { --crx-rail-offset: 0px; opacity: 1; }
+  &.idle-fullscreen { --crx-rail-offset: var(--crx-rail-peek-idle); opacity: 0; pointer-events: none; }
+  &.is-dragging { transition: none; }
   &.is-panel-above {
-    .crx-content-popup,
-    .crx-content-settings {
-      top: auto;
-      bottom: calc(100% + 15px);
-    }
+    .crx-content-popup, .crx-content-settings { top: auto; bottom: calc(100% + var(--crx-panel-gap)); }
+  }
+  &.is-panel-sheet {
+    .crx-content-popup, .crx-content-settings { top: var(--crx-sheet-top); }
   }
 
   > .el-icon {
-    // 触摸拖拽时不让滚动抢走指针。只能加在这种不滚动的区域上：
-    // touch-action 由祖先链取交集，加在 .crx-content 上会让面板里的列表没法滚。
     touch-action: none;
-    color: rgba(0, 0, 0, 75%);
+    color: #303d59;
+    width: 27px;
+    height: 27px;
+    border-radius: 50%;
+    font-size: 16px;
     cursor: pointer;
-    transition: color 300ms;
-
-    &.active,
-    &:hover {
-      color: $brand;
-    }
+    transition: color 160ms, background-color 160ms;
+    &.active, &:hover { color: $brand; background: #fff9; box-shadow: 0 1px 3px #172c661a; }
   }
 
-  &-popup {
-    @include box-modifier;
-    position: absolute;
-    right: 15px;
-    top: 51px;
-    display: flex;
-    flex-direction: column;
-    width: 400px;
-    height: 500px;
-    color: #000;
-    background-color: #fff;
-    border-radius: 12px;
-    overflow: hidden;
-
-    &__header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 0 10px;
-      height: 36px;
-      border-bottom: 1px solid rgba(0, 0, 0, 15%);
+  .el-segmented { @include capsule; }
+  .el-slider {
+    --el-slider-height: 6px;
+    --el-slider-button-size: 16px;
+    --el-slider-runway-bg-color: #7687bd36;
+    --el-slider-stop-bg-color: #f9fcff;
+    box-sizing: border-box;
+    height: 25px;
+    padding: 0 7px;
+    &__bar { background: linear-gradient(100deg, #709eff, $brand); border-radius: 8px; }
+    &__button {
+      box-sizing: border-box;
+      background: linear-gradient(#fff, #f4f7ff);
+      border: 1px solid #fff;
+      box-shadow: inset 0 -1px 2px #aebeed77, 0 1px 5px #18295042, 0 0 0 1px #728ad632;
     }
-
-    &__title {
-      display: flex;
-      align-items: center;
-      font-size: 14px;
-      font-weight: 700;
-
-      .el-icon {
-        margin-right: 5px;
-      }
-    }
-
-    .close-icon {
-      color: rgba(0, 0, 0, 50%);
-      cursor: pointer;
-      transition: color 300ms;
-
-      &:hover {
-        color: #000;
-      }
-    }
-
-    &__body{
-      flex: 1;
-      padding: 10px 0 10px 10px;
-      overflow: hidden;
-    }
-
-    // 播放控制台：整块做成有色调的「托盘」，与上方的剧集列表拉开层次
-    &__control {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      padding: 10px 14px 12px;
-      background-image: linear-gradient(180deg, #f6f7fd, #e2e8f8);
-      border-top: 1px solid rgba($brand,22%);
-      // 让剧集列表看起来是从托盘下方滚过去的
-      box-shadow: 0 -8px 16px -12px rgba(31, 35, 41, 30%);
-
-      .el-slider {
-        // 自定义属性的值不会被 Sass 求值，必须用插值
-        --el-slider-main-bg-color: #{$brand};
-        --el-slider-runway-bg-color: rgba(0, 0, 0, 10%);
-        --el-slider-height: 5px;
-        --el-slider-button-size: 14px;
-        // 给滑块手柄留出越界的余量，否则端点紧贴托盘边缘。
-        // 必须显式声明 box-sizing：shadow tree 里继承不到宿主页面的 * 规则，
-        // 而 EP 的 .el-slider 是 width:100% 且默认 content-box，加 padding 会撑出去。
-        box-sizing: border-box;
-        height: 26px;
-        padding: 0 8px;
-      }
-
-      .el-slider__button {
-        box-shadow: 0 1px 4px rgba($brand,45%);
-      }
-    }
-
-    // 循环 / 传输键 / 重置 三段居中对称，传输键组留在正中
-    &__transport {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 14px;
-
-      &-main {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-
-      // 双类名提升特异性，压过下面 `.el-button { padding: 10px }`
-      .el-button.el-button {
-        flex: none;
-        // 显式给高度：EP 的 small 尺寸固定 24px，再叠 padding 会把内容区压到装不下图标
-        height: 26px;
-        padding: 0 10px;
-        color: rgba(0, 0, 0, 65%);
-        background-color: rgba(255, 255, 255, 85%);
-        border-color: rgba(0, 0, 0, 12%);
-        transition: color 200ms, background-color 200ms, border-color 200ms;
-
-        &:hover:not(.is-disabled) {
-          color: $brand;
-          background-color: #fff;
-          border-color: rgba($brand,50%);
-        }
-      }
-
-      // 播放/暂停是这里唯一的实心按钮，主次分明
-      .el-button--primary.el-button--primary {
-        color: #fff;
-        background-color: $brand;
-        border-color: $brand;
-        box-shadow: 0 2px 6px rgba($brand,40%);
-
-        &:hover:not(.is-disabled) {
-          color: #fff;
-          background-color: #7d8aff;
-          border-color: #7d8aff;
-        }
-      }
-
-      // 播放中改用琥珀色：蓝↔橙是最稳妥的可辨色对，
-      // 只换色相不动形状和重量，按钮依然是这一行的视觉锚点
-      .el-button--primary.el-button--primary.playing {
-        background-color: #f0a020;
-        border-color: #f0a020;
-        box-shadow: 0 2px 6px rgba(240, 160, 32, 40%);
-
-        &:hover:not(.is-disabled) {
-          background-color: #ffb445;
-          border-color: #ffb445;
-        }
-      }
-
-      // 循环开启：柔和品牌底色，不去抢播放按钮的视觉重量
-      .el-button.active {
-        color: $brand;
-        background-color: rgba($brand,18%);
-        border-color: rgba($brand,45%);
-      }
-
-      // 必须排在最后：上面几条特异性相同，靠源码顺序决出禁用态
-      .el-button.el-button.is-disabled {
-        color: rgba(0, 0, 0, 30%);
-        background-color: rgba(255, 255, 255, 55%);
-        border-color: rgba(0, 0, 0, 8%);
-        box-shadow: none;
-      }
-    }
-
-    &__timer {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 2px;
-
-      .el-input-number {
-        width: 2.4rem;
-      }
-
-      .el-input__wrapper {
-        padding: 0 4px !important;
-        background-color: rgba(255, 255, 255, 85%);
-        box-shadow: 0 0 0 1px rgba(0, 0, 0, 10%) inset;
-        transition: box-shadow 200ms;
-
-        &:hover {
-          box-shadow: 0 0 0 1px rgba($brand,45%) inset;
-        }
-
-        &.is-focus {
-          box-shadow: 0 0 0 1px $brand inset;
-        }
-      }
-
-      .el-input__inner {
-        font-size: 12px;
-        font-variant-numeric: tabular-nums;
-      }
-    }
-
-    &__duration {
-      margin-left: 8px;
-      font-size: 12px;
-      font-variant-numeric: tabular-nums;
-      color: rgba(0, 0, 0, 45%);
-      white-space: nowrap;
-    }
-
-    .el-scrollbar {
-      padding-right: 10px;
-    }
-
-    .el-button {
-      margin: 0;
-      padding: 10px;
-    }
-  }
-
-  &-settings {
-    @include box-modifier;
-    display: flex;
-    flex-direction: column;
-    position: absolute;
-    right: 15px;
-    top: 51px;
-    // 与 content.ce.vue 的 PANEL_HEIGHT 一致：面板高度不能超出判定预算，
-    // 否则 is-panel-above 的翻转会算错，内容再多也只让 __body 自己滚。
-    max-height: 500px;
-    width: 330px;
-    color: #1f2329;
-    background-color: rgba(255, 255, 255, 98%);
-    border-radius: 12px;
-    overflow: hidden;
-
-    &__header {
-      display: flex;
-      flex: none;
-      align-items: center;
-      justify-content: space-between;
-      height: 40px;
-      padding: 0 14px;
-      border-bottom: 1px solid rgba(0, 0, 0, 10%);
-    }
-
-    &__title {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 14px;
-      font-weight: 700;
-    }
-
-    &__body {
-      display: flex;
-      flex: 1;
-      flex-direction: column;
-      gap: 18px;
-      // 不加 min-height 的话 flex 项不会收缩，内容会把面板顶出 max-height
-      min-height: 0;
-      padding: 18px 20px 14px;
-      overflow-y: auto;
-    }
-
-    &__item {
-      .el-slider {
-        // 自定义属性的值不会被 Sass 求值，必须用插值，否则会原样输出 $brand
-        --el-slider-main-bg-color: #{$brand};
-        --el-slider-runway-bg-color: #e7e9f7;
-        --el-slider-stop-bg-color: #{rgba($brand, 35%)};
-        height: 20px;
-      }
-
-      .el-slider__button {
-        width: 14px;
-        height: 14px;
-        border-color: $brand;
-      }
-
-      .el-segmented {
-        --el-segmented-item-selected-bg-color: #{$brand};
-        --el-segmented-item-selected-color: #fff;
-        width: 100%;
-      }
-    }
-
-    &__label,
-    &__scale {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-
-    &__label {
-      margin-bottom: 4px;
-      font-size: 13px;
-
-      strong {
-        color: $brand;
-        font-size: 12px;
-        font-weight: 600;
-      }
-    }
-
-    &__scale {
-      margin-top: -2px;
-      color: rgba(0, 0, 0, 45%);
-      font-size: 11px;
-    }
-
-    &__hint {
-      padding: 9px 10px;
-      border-radius: 7px;
-      color: rgba(0, 0, 0, 55%);
-      background-color: rgba($brand,7%);
-      font-size: 11px;
-      line-height: 1.55;
-    }
-
-    &__footer {
-      display: flex;
-      flex: none;
-      justify-content: flex-end;
-      padding: 10px 14px;
-      border-top: 1px solid rgba(0, 0, 0, 8%);
-    }
-
-    .close-icon {
-      color: rgba(0, 0, 0, 50%);
-      cursor: pointer;
-      transition: color 300ms;
-
-      &:hover {
-        color: #000;
-      }
-    }
+    &.is-disabled .el-slider__bar { background: #a6b2cb; }
   }
 }
 
@@ -452,40 +119,411 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
   width: 40px;
   height: 28px;
-  border-radius: 12px;
-  font-size: 11px;
+  border-radius: 16px;
+  color: #fff;
+  font-size: 12px;
   font-weight: 700;
-  letter-spacing: -0.5px; // 自定义模式下要放下 5 个字符的 mm:ss
+  letter-spacing: -0.5px;
   cursor: pointer;
-  touch-action: none; // 触摸拖拽时不让滚动抢走指针
+  touch-action: none;
   overflow: hidden;
-
+  background: linear-gradient(155deg, #ffbc58, #ef7417 70%);
+  box-shadow: inset 0 1px 1px #fffd, inset 0 -1px 2px #9a53275e, 0 2px 5px #e4702438;
+  text-shadow: 0 1px 2px #62321166;
+  &.custom {
+    background: $accent;
+    box-shadow: inset 0 1px 1px #fffc, inset 0 -1px 2px #3e48ba88, 0 2px 5px #3e51be44;
+  }
   &::before {
     position: absolute;
-    inset: 0;
-    z-index: -1;
-    border-radius: inherit;
+    inset: 1px 4px 50%;
     content: '';
-    background-image: linear-gradient(100deg, rgba(125, 165, 255, 95%) 0.67%, $brand 64%);
+    border-radius: 16px 16px 50% 50%;
+    background: linear-gradient(#ffffff57, transparent);
   }
+}
 
-  &::after {
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    border-radius: inherit;
-    background-image: linear-gradient(100deg, rgba(255, 209, 0, 0.95) 0.67%, rgb(255, 166, 0) 64%);
-    content: '';
-    transition: opacity 300ms;
+.crx-content-popup, .crx-content-settings {
+  @include glass;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  position: absolute;
+  top: calc(100% + var(--crx-panel-gap));
+  right: 11px;
+  max-width: var(--crx-panel-w);
+  max-height: var(--crx-panel-h);
+  border-radius: 24px;
+  overflow: hidden;
+  --el-text-color-regular: #334264;
+  --el-text-color-primary: #182344;
+  --el-border-radius-base: 12px;
+
+  &__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex: none;
+    padding: 13px 16px 10px;
   }
-
-  &.custom {
-    &::after {
-      opacity: 0%;
+  &__title {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 16px;
+    font-weight: 650;
+    .el-icon {
+      color: #fff;
+      width: 29px;
+      height: 29px;
+      border-radius: 10px;
+      background: $accent;
+      box-shadow: inset 0 1px 1px #ffffffab, 0 3px 7px #455ce63d;
     }
   }
+  .close-icon {
+    flex: none;
+    width: 27px;
+    height: 27px;
+    border-radius: 50%;
+    color: $muted;
+    background: #42548214;
+    cursor: pointer;
+    &:hover { background: #fff; color: $ink; }
+  }
+  &__body { flex: 1; min-height: 0; }
+  .el-scrollbar { min-height: 0; flex: 1; }
+  .el-scrollbar__wrap { overscroll-behavior: contain; }
+}
+
+.crx-count { color: $muted; font-weight: 500; font-size: 12px; }
+.crx-content-popup {
+  width: 400px;
+  height: 500px;
+  &__body { padding: 4px 14px 14px; overflow: hidden; }
+  &__control {
+    flex: none;
+    margin: 0 10px 10px;
+    padding: 10px 14px;
+    border: 1px solid $edge;
+    border-radius: 17px;
+    background: linear-gradient(135deg, #ffffffa6, #dee7ff8a);
+    box-shadow: inset 0 1px 0 #fff, 0 3px 9px #26396912;
+    .el-slider { margin: 3px 0; }
+  }
+  &__transport, &__transport-main, &__timer {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: clamp(4px, 2vw, 11px);
+  }
+  &__transport {
+    justify-content: space-between;
+    .el-button {
+      margin: 0;
+      border-radius: 18px;
+      padding: 0 10px;
+      font-weight: 550;
+      height: 30px;
+      background: #ffffffab;
+      border: 1px solid #ffffffd9;
+      box-shadow: 0 2px 5px #31477814;
+      &:not(.is-disabled):hover, &.active { background: #e2e8ff; color: $brand; border-color: #a6b6ff; }
+    }
+    &-main .el-button { width: 32px; height: 32px; padding: 0; font-size: 18px; }
+    .el-button.el-button--primary {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      font-size: 23px;
+      color: #fff;
+      background: $accent;
+      box-shadow: inset 0 1px 1px #fffa, 0 3px 8px #4d57db47;
+      &.playing { background: linear-gradient(150deg, #ffb54b, #ed791e); }
+      &:not(.is-disabled):hover { color: #fff; background: $brand; }
+    }
+    .el-button.el-button.is-disabled { color: #8591a9; background: #e9edf680; border-color: #fff8; box-shadow: none; }
+  }
+  &__timer {
+    gap: 0;
+    .el-input-number { width: 38px; }
+    .el-input__wrapper { border-radius: 8px; padding: 0 4px !important; background: #ffffffba; box-shadow: inset 0 0 0 1px #33467022; }
+    .el-input__inner { font-variant-numeric: tabular-nums; }
+  }
+  &__duration { margin-left: 10px; color: $muted; font-size: 12px; white-space: nowrap; }
+}
+
+.crx-content-settings {
+  width: 348px;
+  &__body { padding: 4px 19px 6px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  &__item + &__item { margin-top: 8px; }
+  &__label, &__scale { display: flex; justify-content: space-between; align-items: center; }
+  &__label {
+    font-size: 13px;
+    font-weight: 600;
+    margin-bottom: 2px;
+    strong { font-weight: 600; font-size: 12px; color: #414dc9; }
+  }
+  &__scale { color: $muted; font-size: 11px; }
+  .el-segmented { margin-top: 4px; font-size: 12px; }
+  &__hint { font-size: 12px; color: $muted; line-height: 1.5; margin-top: 10px; }
+  &__footer {
+    flex: none;
+    display: flex;
+    justify-content: flex-end;
+    border-top: 1px solid $edge;
+    padding: 8px 16px 11px;
+    .el-button { height: 31px; background: #ffffffa6; border-color: $edge; border-radius: 20px; font-size: 12px; }
+  }
+}
+
+.crx-timing-switch, .crx-timing button {
+  color: $brand;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid $edge;
+  border-radius: 14px;
+  background: #ffffffa8;
+  box-shadow: 0 2px 6px #30447912;
+  cursor: pointer;
+  padding: 4px 9px;
+  &:hover:not(:disabled) { background: white; }
+  &:active:not(:disabled) { background: #e5eaff; }
+  &:disabled { color: #8591a9; cursor: default; }
+  &:focus-visible { outline: 2px solid $brand; outline-offset: 1px; }
+}
+
+.crx-timing-switch {
+  margin: 0 8px 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  .el-icon { font-size: 14px; }
+  span { color: $muted; font-size: 11px; }
+}
+
+.crx-timing {
+  &__episode {
+    font-weight: 550;
+    font-size: 13px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  &__readout {
+    border-radius: 18px;
+    margin: 12px 0 17px;
+    padding: 12px 0;
+    background: linear-gradient(120deg, #ffffffbd, #e2e7ff80);
+    box-shadow: inset 0 1px 1px #fff, 0 3px 12px #34478a10;
+    border: 1px solid $edge;
+    text-align: center;
+    color: #3946c5;
+    strong { font-size: 34px; font-weight: 650; letter-spacing: -1px; }
+    span { display: block; color: $muted; font-size: 12px; }
+  }
+  &__steps {
+    display: grid;
+    grid-template-columns: auto repeat(3, minmax(0, 1fr));
+    align-items: center;
+    gap: 8px;
+    margin-top: 9px;
+    font-size: 13px;
+    button { padding: 8px 0; font-size: 13px; }
+  }
+  &__scope {
+    display: flex;
+    min-height: 29px;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding-top: 12px;
+    margin-top: 16px;
+    border-top: 1px solid $edge;
+    font-size: 12px;
+    font-weight: 550;
+    span:last-child { color: $muted; }
+  }
+  p { margin: 9px 0; font-size: 12px; line-height: 1.65; color: $muted; }
+  kbd { padding: 1px 4px; background: #ffffffa1; border-radius: 5px; font: 600 12px monospace; }
+  &__empty {
+    display: grid;
+    justify-items: center;
+    gap: 12px;
+    padding: 24px 0 32px;
+    color: $muted;
+    .el-icon { font-size: 30px; color: $brand; }
+  }
+}
+
+.crx-timing-actions {
+  flex-wrap: wrap;
+  gap: 6px;
+  .el-button + .el-button { margin: 0; }
+  .el-button--primary {
+    background: $accent;
+    &:disabled { background: #dfe6f5; color: $muted; }
+  }
+}
+
+.crx-offset-toast {
+  @include typeface;
+  position: fixed;
+  z-index: 100000;
+  top: 9vh;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  padding: 8px 16px;
+  border-radius: 22px;
+  color: white;
+  background: #141d38d9;
+  pointer-events: none;
+}
+
+@media (max-width: 362px) {
+  .crx-timing-switch span { display: none; }
+}
+@media (max-width: 308px) {
+  .crx-timing-switch { padding: 4px 6px; margin-right: 4px; .el-icon { display: none; } }
+  .crx-content-settings__title .el-icon { display: none; }
+  .crx-content-settings__title { font-size: 14px; }
+  .crx-timing__steps { gap: 4px; }
+  .crx-timing-actions { justify-content: center; padding-inline: 6px; }
+  .crx-timing-actions .el-button { padding-inline: 8px; }
+}
+
+.crx-video-list, .crx-episode {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  gap: 12px;
+  container-type: inline-size;
+  &__wrapper {
+    display: grid;
+    gap: 8px;
+    padding: 2px 2px 5px;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 104px), 1fr));
+    > * { min-width: 0; }
+    .el-button {
+      display: block;
+      width: 100%;
+      height: 37px;
+      padding: 0 7px;
+      line-height: 35px;
+      margin: 0;
+      border: 1px solid $edge;
+      border-radius: 12px;
+      box-shadow: 0 2px 4px #213e7610;
+      background: #ffffff91;
+      overflow: hidden;
+      font-size: 13px;
+      &:hover { background: #fffffff0; color: $brand; }
+      &.el-button--primary { background: $accent; color: white; border-color: transparent; }
+      > span { display: inline; }
+    }
+  }
+}
+.crx-episode {
+  &__wrapper {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 49px), 1fr));
+    @container (min-width: 110px) { .wide-item, .large-item, .plus-item { grid-column: span 2; } }
+    @container (min-width: 167px) { .large-item, .plus-item { grid-column: span 3; } }
+    @container (min-width: 224px) { .plus-item { grid-column: span 4; } }
+  }
+  &__header, &__header-left, &__header-order { display: flex; align-items: center; }
+  &__header { justify-content: space-between; gap: 8px; padding: 0 2px; }
+  &__header-left {
+    min-width: 0;
+    font-weight: 600;
+    cursor: pointer;
+    .el-icon { color: $brand; flex: none; }
+    div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  }
+  &__header-order {
+    gap: 4px;
+    padding: 5px 10px;
+    color: $brand;
+    background: #ffffffa6;
+    flex: none;
+    border-radius: 18px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  &__season { font-size: 13px; color: $muted; padding: 8px 3px; }
+}
+
+.crx-empty {
+  display: grid;
+  margin: auto;
+  max-width: 220px;
+  gap: 8px;
+  justify-items: center;
+  text-align: center;
+  color: $muted;
+  font-size: 13px;
+  .el-icon { font-size: 32px; color: $brand; }
+  strong { font-size: 15px; color: $ink; }
+}
+
+@media (max-width: 320px) {
+  .crx-content-popup__control { padding: 8px 5px; margin: 0 5px 6px; }
+  .crx-content-popup__transport { flex-wrap: wrap; gap: 3px; .el-button { padding: 0 6px; } }
+  .crx-content-settings__body { padding-inline: 12px; }
+  .crx-content .el-segmented { font-size: 11px; }
+}
+@media (max-height: 306px), (max-width: 254px) {
+  .crx-content-popup, .crx-content-settings {
+    &__header { padding: 7px 11px; }
+    &__title { font-size: 14px; gap: 6px; }
+  }
+  .crx-content-popup {
+    &__body { padding: 0 8px 6px; }
+    &__control { padding: 4px 5px; margin: 0 4px 4px; }
+    &__control .el-slider { margin: 0; height: 20px; }
+    &__transport, &__transport-main { gap: 2px; }
+    &__transport {
+      .el-button { height: 25px; padding: 0 5px; font-size: 11px; }
+      &-main .el-button { width: 24px; height: 24px; font-size: 15px; padding: 0; }
+      .el-button.el-button--primary { width: 30px; height: 30px; font-size: 18px; }
+    }
+  }
+  .crx-video-list, .crx-episode { gap: 4px; }
+  .crx-episode__wrapper { gap: 5px; }
+  .crx-empty { gap: 3px; font-size: 12px; }
+}
+@media (max-height: 390px) {
+  .crx-timing {
+    &__episode { font-size: 12px; }
+    &__readout {
+      margin: 4px 0;
+      padding: 2px 0;
+      font-size: 11px;
+      strong { font-size: 20px; }
+      span { display: inline; margin-left: 5px; font-size: 11px; }
+    }
+    &__steps { margin-top: 5px; font-size: 12px; }
+    &__steps button { padding: 4px 0; font-size: 12px; }
+    &__scope { margin-top: 8px; padding-top: 5px; }
+  }
+  .crx-timing-actions { padding-block: 6px; }
+}
+@media (max-height: 232px), (max-width: 206px) {
+  .crx-content-popup, .crx-content-settings {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    &__header { position: sticky; top: 0; z-index: 3; background: #f2f6ff; }
+    &__body { flex: none; overflow: visible; }
+  }
+  .crx-content-popup__body { height: 142px; }
 }
 
 .crx-barrage-text {
@@ -533,95 +571,6 @@
   background-color: transparent;
 }
 
-.crx-episode {
-  display: flex;
-  flex-direction: column;
-  row-gap: 10px;
-  width: 100%;
-  height: 100%;
-
-  &__header {
-    display: flex;
-    align-items: center;
-    padding-right: 10px;
-    font-size: 14px;
-
-    &-left {
-      display: flex;
-      align-items: center;
-      min-width: 0;
-      cursor: pointer;
-
-      &:hover {
-        color: var(--el-color-primary)
-      }
-    }
-
-    &-order {
-      display: flex;
-      flex-shrink: 0;
-      align-items: center;
-      gap: 4px;
-      margin-left: auto;
-      padding: 2px 8px;
-      font-size: 12px;
-      color: rgba(0, 0, 0, 55%);
-      border-radius: 6px;
-      cursor: pointer;
-      transition: color 300ms, background-color 300ms;
-
-      &:hover {
-        color: var(--el-color-primary);
-        background-color: rgba($brand,10%);
-      }
-    }
-  }
-
-  &__season {
-    font-size: 16px;
-    padding: 15px 5px;
-
-    &:first-child {
-      padding-top: 0;
-    }
-  }
-
-  &__wrapper {
-    display: grid;
-    gap: 15px;
-    grid-template-columns: repeat(auto-fill, minmax(50px, 1fr));
-
-    .el-button {
-      display: block;
-      padding: 5px;
-      margin: 0;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      overflow: hidden;
-
-      &.wide-item {
-        grid-column: span 2;
-      }
-
-      &.large-item {
-        grid-column: span 3;
-      }
-
-      &.plus-item {
-        grid-column: span 4;
-      }
-
-      & > span {
-        display: inline;
-      }
-    }
-  }
-
-  .el-scrollbar {
-    flex: 1;
-  }
-}
-
 .dialog-wrapper {
   position: fixed;
   z-index: 2147483647;
@@ -662,3 +611,20 @@
   }
 }
 
+
+.crx-add-dialog.el-dialog {
+  @include glass;
+  @include typeface;
+  --el-dialog-padding-primary: 20px;
+  --el-dialog-border-radius: 22px;
+  --el-border-radius-base: 12px;
+  max-height: calc(100vh - 24px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  .el-dialog__title { font-weight: 650; font-size: 17px; }
+  .el-button { border-radius: 18px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .crx-content, .crx-content * { transition-duration: 0s !important; animation-duration: 0s !important; }
+}

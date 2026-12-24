@@ -2,7 +2,7 @@
 
 // 插件品牌靛蓝。同时作为 Element Plus 的主题色 —— 默认的 #409eff 偏青，
 // 和这里的靛蓝放在同一个界面里会看成两种蓝。
-$brand: #6978ff;
+$brand: #505ce6;
 
 /**
  * 两个样式入口都在 Element Plus 默认变量之后加载品牌色：
@@ -22,4 +22,60 @@ $brand: #6978ff;
   --el-color-primary-light-8: #{color.mix(#fff, $brand, 80%)};
   --el-color-primary-light-9: #{color.mix(#fff, $brand, 90%)};
   --el-color-primary-dark-2: #{color.mix(#000, $brand, 20%)};
+}
+
+// 两种入口共用的玻璃材质。只有面板和悬浮条使用背景模糊，列表项不叠加滤镜。
+$ink: #16213c;
+$muted: #52617b;
+$edge: rgba(#fff, 76%);
+$accent: linear-gradient(145deg, #658eff, #505ce6 64%, #604bdd);
+
+:host, :root {
+  --crx-glass-background: linear-gradient(135deg, #ffffffad, #ffffff26 44%, #e6edff63), #eff4ffc9;
+  --crx-glass-blur: blur(24px) saturate(155%);
+}
+@supports not (backdrop-filter: blur(1px)) {
+  :host, :root { --crx-glass-background: #f4f7ff; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :host, :root { --crx-glass-background: #f4f7ff; --crx-glass-blur: none; }
+}
+
+@mixin glass {
+  background: var(--crx-glass-background);
+  border: 1px solid $edge;
+  box-shadow: inset 0 1px 0 #fff, inset 0 -1px 1px #b3c5ea61, 0 2px 5px #1a306215, 0 18px 44px -10px #0f234850;
+  backdrop-filter: var(--crx-glass-blur);
+}
+
+@mixin capsule {
+  --el-segmented-bg-color: rgba(65, 86, 142, 0.09);
+  --el-segmented-color: #43526c;
+  --el-segmented-item-selected-bg-color: #fff;
+  --el-segmented-item-selected-color: #3844c9;
+  --el-segmented-item-hover-bg-color: rgba(255, 255, 255, 0.45);
+  --el-border-radius-base: 22px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 3px;
+  border: 1px solid rgba(#fff, 60%);
+  box-shadow: inset 0 1px 3px rgba(#203560, 7%);
+  font-size: 13px;
+  font-weight: 500;
+
+  .el-segmented__item-selected {
+    box-shadow: inset 0 1px 0 white, 0 2px 5px rgba(#293d7d, 14%);
+  }
+  .el-segmented__item { min-width: 0; padding: 0 4px; }
+}
+
+@mixin typeface {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
+  color: $ink;
+  line-height: 1.45;
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
 }
