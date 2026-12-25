@@ -2,8 +2,6 @@
 
 一个使用[vue3](https://cn.vuejs.org/)及[@crxjs/vite-plugin](https://github.com/crxjs/chrome-extension-tools)插件开发的chrome拓展程序。给予『无宗门背景的散修』游历于各大视频资源平台时弹幕支持。
 
-插件提供两种版本，**本地版本**和**服务版本**，本地版本无需启动服务，安装插件即可使用，而服务版本需要启动弹幕服务（[仓库地址](https://github.com/moyu-king/barrage-service)），后续也会持续拓展在线弹幕等等功能。如果只是希望能看视频有弹幕，推荐使用本地版本。
-
 #### 1. 安装：
 [下载压缩包](https://github.com/moyu-king/barrage-chrome-extension/releases)，解压完后，在chrome的拓展程序界面点击**加载已解压的扩展程序**，并选中解压后的文件夹。（需请先勾选开发者模式）
 
