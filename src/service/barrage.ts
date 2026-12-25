@@ -111,7 +111,7 @@ export class TencentBarrageFetcher {
         throw new Error('弹幕分段数据异常')
 
       return res.barrage_list.map(item => ({
-        style: item.content_style,
+        style: typeof item.content_style === 'string' ? item.content_style : JSON.stringify(item.content_style ?? {}),
         weight: Number(item.content_score),
         offset: Number(item.time_offset),
         content: item.content,
@@ -146,7 +146,7 @@ export class BiliBiliBarrageFetcher {
 
       return reply.elems.map(elem => ({
         content: elem.content ?? '',
-        style: elem.color ? `color:#${elem.color.toString(16)}` : '',
+        style: elem.color != null ? `color:#${elem.color.toString(16).padStart(6, '0')}` : '',
         offset: elem.progress ?? 0,
         weight: elem.weight ?? 1,
         mode: elem.mode ?? BarrageMode.SCROLL,

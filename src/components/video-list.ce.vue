@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import type { Video } from '@/shared/models'
 
-import { Film } from '@element-plus/icons-vue'
+import { Film, Star, Top } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { MessageType } from '@/message-type'
+import { compareVideos } from '@/shared/library'
 import { Platform } from '@/shared/models'
 import { contentInjectionKey } from '@/symbol'
 import ContextMenu from './context-menu.ce.vue'
 import ScrollLabel from './scroll-label.ce.vue'
 
-const emit = defineEmits<{ deleted: [id: number], renamed: [video: Video] }>()
+const emit = defineEmits<{ deleted: [id: number], updated: [video: Video] }>()
 const activeMenu = defineModel<Platform>('active', { default: Platform.TENCENT })
 
 const platformToName = {
@@ -40,9 +41,46 @@ const platformMenus = computed(() => {
     label: (platformToName as Record<string, any>)[key],
   }))
 })
+const favoritesOnly = defineModel<boolean>('favoritesOnly', { default: false })
+const dragging = ref<number>()
+const dropTarget = ref<number>()
 const currMenuVideos = computed(() => {
-  return videoGroup.value[activeMenu.value] ?? []
+  const group = videoGroup.value[activeMenu.value] ?? []
+  return group.filter(video => !favoritesOnly.value || video.favorite).sort(compareVideos)
 })
+
+function endDrag() {
+  dragging.value = undefined
+  dropTarget.value = undefined
+}
+
+function dragOver(event: DragEvent, video: Video) {
+  const from = videoMap.value.get(dragging.value)
+  if (from && video.id !== from.id && !!from.pinned === !!video.pinned) {
+    event.preventDefault()
+    dropTarget.value = video.id
+  }
+  else {
+    dropTarget.value = undefined
+  }
+}
+
+async function dropVideo(id: number) {
+  if (dragging.value == null || dropTarget.value !== id)
+    return
+  const from = dragging.value
+  endDrag()
+  try {
+    const result = await chrome.runtime.sendMessage({ type: MessageType.MOVE_VIDEO, from, to: id })
+    if (result?.status !== 1)
+      throw new Error('操作失败')
+    for (const video of result.data)
+      emit('updated', video)
+  }
+  catch {
+    ElMessage.error({ message: '排序失败，请重试', appendTo: dialogEl.value })
+  }
+}
 
 watch(renameId, (val) => {
   if (!val) {
@@ -68,7 +106,7 @@ watch(currMenuVideos, (videos) => {
   if (menu.value && !videos.some(video => video.id === menu.value?.id))
     menu.value = undefined
 })
-watch(activeMenu, cancelSelection, { flush: 'sync' })
+watch([activeMenu, favoritesOnly], cancelSelection, { flush: 'sync' })
 onBeforeUnmount(cancelSelection)
 
 function selectVideo(id: number) {
@@ -116,43 +154,28 @@ function handleDelete(id: number) {
   })
 }
 
-function handleRename() {
-  if (!renameId.value) {
-    return
-  }
-
-  if (!videoName.value) {
-    ElMessage({
-      type: 'error',
-      message: '视频名称不能为空！',
-      appendTo: dialogEl.value,
-    })
-
-    return
-  }
-
-  const video = videoMap.value.get(renameId.value)
-
-  if (!video)
-    return
-
-  chrome.runtime.sendMessage({
-    type: MessageType.UPDATE_VIDEO,
-    id: renameId.value,
-    data: { name: videoName.value },
-  }, (response) => {
+function updateItem(id: number, data: Partial<Pick<Video, 'name' | 'pinned' | 'favorite'>>) {
+  chrome.runtime.sendMessage({ type: MessageType.UPDATE_VIDEO, id, data }, (response) => {
     if (chrome.runtime.lastError || response?.status !== 1 || !response.data) {
-      return ElMessage({
-        type: 'error',
-        message: '重命名失败！',
-        appendTo: dialogEl.value,
-      })
+      ElMessage.error({ message: '更新失败，请重试', appendTo: dialogEl.value })
+      return
     }
-
-    emit('renamed', response.data)
-    if (renameId.value === video.id)
-      renameId.value = null
+    emit('updated', response.data)
   })
+}
+
+function handleRename() {
+  const id = renameId.value
+  if (!id)
+    return
+  const name = videoName.value.trim()
+  renameId.value = null
+  if (!name) {
+    ElMessage.error({ message: '视频名称不能为空', appendTo: dialogEl.value })
+    return
+  }
+  if (name !== videoMap.value.get(id)?.name)
+    updateItem(id, { name })
 }
 </script>
 
@@ -163,22 +186,43 @@ function handleRename() {
       <strong>播放列表还是空的</strong>
       <span>点开浏览器工具栏里的扩展图标，搜索并添加剧集。</span>
     </div>
-    <el-segmented v-else v-model="activeMenu" :options="platformMenus" />
+    <div v-else class="crx-video-list__filters">
+      <el-segmented v-model="activeMenu" :options="platformMenus" />
+      <button type="button" :aria-pressed="favoritesOnly" title="只看本平台收藏" @click="favoritesOnly = !favoritesOnly">
+        <el-icon><Star /></el-icon>收藏
+      </button>
+    </div>
     <el-scrollbar v-if="platformMenus.length">
       <div :class="`${prefix}__wrapper`">
+        <div v-if="!currMenuVideos.length" class="crx-video-list__hint">
+          本平台暂无收藏，右键剧名即可收藏
+        </div>
         <template v-for="video in currMenuVideos" :key="video.id">
-          <div v-if="renameId === video.id">
+          <div v-if="renameId === video.id" class="video-rename">
             <el-input
               v-model="videoName"
               autofocus
-              @change="handleRename"
+              @blur="handleRename"
+              @keydown.enter.stop="!($event as KeyboardEvent).isComposing && handleRename()"
+              @keydown.esc.stop.prevent="renameId = null"
             />
           </div>
-          <div v-else @contextmenu.prevent.stop="openMenu($event, video.id!)">
+          <div
+            v-else
+            class="crx-video-card"
+            draggable="true"
+            :class="{ 'is-target': dropTarget === video.id }"
+            @dragstart="dragging = video.id"
+            @dragover="dragOver($event, video)"
+            @drop.prevent.stop="dropVideo(video.id!)"
+            @dragend="endDrag"
+            @contextmenu.prevent.stop="openMenu($event, video.id!)"
+          >
             <el-button
               :type="selectedVideoId === video.id ? 'primary' : undefined"
               :loading="loadingId === video.id"
-              :title="video.name"
+              :title="`${video.name} · 右键管理，拖动排序`"
+              :class="{ marked: video.pinned || video.favorite }"
               tag="div"
               class="video-item"
               @click="selectVideo(video.id!)"
@@ -189,6 +233,10 @@ function handleRename() {
                 style="text-align: center;"
               />
             </el-button>
+            <span v-if="video.pinned || video.favorite" class="crx-video-card__marks">
+              <el-icon v-if="video.pinned" title="已置顶"><Top /></el-icon>
+              <el-icon v-if="video.favorite" title="已收藏"><Star /></el-icon>
+            </span>
           </div>
         </template>
       </div>
@@ -197,6 +245,10 @@ function handleRename() {
     <Teleport v-if="menu && dialogEl" :to="dialogEl">
       <ContextMenu
         :target="menu"
+        :pinned="videoMap.get(menu.id)?.pinned"
+        :favorite="videoMap.get(menu.id)?.favorite"
+        @pin="updateItem($event, { pinned: !videoMap.get($event)?.pinned })"
+        @favorite="updateItem($event, { favorite: !videoMap.get($event)?.favorite })"
         @close="menu = undefined"
         @delete="handleDelete"
         @update="renameId = $event"

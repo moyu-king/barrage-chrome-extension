@@ -3,6 +3,24 @@ import type { Barrage } from '@/shared/models'
 import { BarrageMode } from '@/shared/models'
 import { getBarrageLineHeight } from './barrage-settings'
 
+/** 只提取颜色值。腾讯样式可为 JSON，另外两个平台传 color:#rrggbb。 */
+export function barrageColor(style: string): string {
+  if (!style || typeof style !== 'string')
+    return '#fff'
+  let value = style.trim()
+  if (value.startsWith('{')) {
+    try {
+      const data = JSON.parse(value)
+      value = String(data.color ?? data.fontColor ?? data.font_color ?? '')
+    }
+    catch {
+      return '#fff'
+    }
+  }
+  const color = /^(?:color:\s*)?(?:#|0x)?([a-f0-9]{6}|[a-f0-9]{3});?$/i.exec(value)
+  return color ? `#${color[1]}` : '#fff'
+}
+
 /** 平台弹幕一律作为文本，仅为已知的表情创建图片节点。 */
 export function renderBarrageContent(container: HTMLElement, content: string, emojis: ReadonlyMap<string, string>) {
   if (!emojis.size) {
@@ -42,12 +60,14 @@ export function createDanmakuComments(
   [scroll, special]: [readonly DisplayBarrage[], readonly Barrage[]],
   fontSize: number,
   getEmojis: () => ReadonlyMap<string, string>,
+  originalColor = false,
 ) {
   const lineHeight = getBarrageLineHeight(fontSize)
 
-  function createText(content: string) {
+  function createText(content: string, style: string) {
     const el = document.createElement('div')
     el.className = 'crx-barrage-text'
+    el.style.color = originalColor ? barrageColor(style) : '#fff'
     el.style.fontSize = `${fontSize}px`
     el.style.lineHeight = `${lineHeight}px`
     if (content.includes('['))
@@ -58,24 +78,24 @@ export function createDanmakuComments(
   }
 
   return {
-    scroll: scroll.map(({ content, offset, lane, width }) => ({
+    scroll: scroll.map(({ content, offset, lane, width, style }) => ({
       time: offset / 1000,
       render: () => {
         // 外层给引擎提供碰撞计算使用的宽度，纵向轨道由内部元素控制。
         const wrapper = document.createElement('div')
         wrapper.className = 'crx-barrage-lane'
         wrapper.style.width = `${width}px`
-        const text = createText(content)
+        const text = createText(content, style)
         text.style.top = `${lane * lineHeight}px`
         text.style.height = `${lineHeight}px`
         wrapper.appendChild(text)
         return wrapper
       },
     })),
-    special: special.map(({ content, offset, mode }) => ({
+    special: special.map(({ content, offset, mode, style }) => ({
       time: offset / 1000,
       mode: mode === BarrageMode.TOP ? 'top' : 'bottom',
-      render: () => createText(content),
+      render: () => createText(content, style),
     })),
   }
 }

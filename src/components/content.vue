@@ -1,16 +1,5 @@
 <script setup lang="ts">
-const floatBubbleOpened = ref(false)
-
-chrome.storage.local.get(['floatBubbleOpened']).then((result) => {
-  const opened = result.floatBubbleOpened
-
-  if (opened !== undefined) {
-    floatBubbleOpened.value = opened
-  }
-  else {
-    floatBubbleOpened.value = true
-  }
-})
+const floatBubbleOpened = ref(true)
 
 function handleMessage(request: { type: string, floatBubbleOpened?: boolean }) {
   if (request.type === 'popup' && typeof request.floatBubbleOpened === 'boolean') {

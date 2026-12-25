@@ -4,6 +4,7 @@
 @use 'element-plus/theme-chalk/el-input-number.css';
 @use 'element-plus/theme-chalk/el-input.css';
 @use 'element-plus/theme-chalk/el-slider.css';
+@use 'element-plus/theme-chalk/el-switch.css';
 @use 'element-plus/theme-chalk/el-scrollbar.css';
 @use 'element-plus/theme-chalk/el-segmented.css';
 @use 'element-plus/theme-chalk/el-form.css';
@@ -199,6 +200,7 @@
 .crx-content-popup {
   width: 400px;
   height: 500px;
+  container: playlist / size;
   &__body { padding: 4px 14px 14px; overflow: hidden; }
   &__control {
     flex: none;
@@ -256,20 +258,32 @@
   width: 348px;
   &__body { padding: 4px 19px 6px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
   &__item + &__item { margin-top: 8px; }
-  &__label, &__scale { display: flex; justify-content: space-between; align-items: center; }
+  &__label { display: flex; justify-content: space-between; align-items: center; }
   &__label {
     font-size: 13px;
     font-weight: 600;
     margin-bottom: 2px;
     strong { font-weight: 600; font-size: 12px; color: #414dc9; }
   }
-  &__scale { color: $muted; font-size: 11px; }
+  @media (min-width: 325px) {
+    &__item:has(> .el-slider) {
+      display: grid;
+      grid-template-columns: 54px minmax(0, 1fr) 72px;
+      align-items: center;
+      column-gap: 9px;
+      min-height: 34px;
+      .crx-content-settings__label { display: contents; }
+      strong { grid-area: 1 / 3; justify-self: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
+      .el-slider { grid-area: 1 / 2; min-width: 0; }
+    }
+  }
   .el-segmented { margin-top: 4px; font-size: 12px; }
-  &__hint { font-size: 12px; color: $muted; line-height: 1.5; margin-top: 10px; }
+  &__hint { font-size: 12px; color: $muted; line-height: 1.45; margin-right: auto; padding-right: 10px; }
   &__footer {
     flex: none;
     display: flex;
     justify-content: flex-end;
+    align-items: center;
     border-top: 1px solid $edge;
     padding: 8px 16px 11px;
     .el-button { height: 31px; background: #ffffffa6; border-color: $edge; border-radius: 20px; font-size: 12px; }
@@ -426,6 +440,37 @@
       &.el-button--primary { background: $accent; color: white; border-color: transparent; }
       > span { display: inline; }
     }
+
+    .video-rename {
+      min-width: 0;
+
+      .el-input {
+        width: 100%;
+        height: 37px;
+      }
+
+      .el-input__wrapper {
+        box-sizing: border-box;
+        height: 37px;
+        padding: 1px 7px;
+        border: 1px solid $edge;
+        border-radius: 12px;
+        background: #ffffff91;
+        box-shadow: 0 2px 4px #213e7610;
+      }
+
+      .el-input__wrapper:hover,
+      .el-input__wrapper.is-focus {
+        border-color: $brand;
+        box-shadow: 0 0 0 2px rgba($brand, 18%);
+      }
+
+      .el-input__inner {
+        min-width: 0;
+        text-align: center;
+        font-size: 13px;
+      }
+    }
   }
 }
 .crx-episode {
@@ -465,7 +510,7 @@
   visibility: hidden;
   top: 0;
   left: 0;
-  width: 126px;
+  width: 132px;
   max-width: calc(100% - 12px);
   max-height: calc(100% - 12px);
   box-sizing: border-box;
@@ -489,8 +534,13 @@
     cursor: pointer;
     .el-icon { font-size: 16px; }
     &[data-action='delete'] { color: #bc2942; }
-    &:hover, &:focus-visible { background: #ffffffb8; }
-    &:focus-visible { outline: 2px solid $brand; outline-offset: -2px; }
+    outline: none;
+    &:hover { background: #ffffffb8; }
+  }
+  &.keyboard-focus button:focus {
+    outline: 2px solid $brand;
+    outline-offset: -2px;
+    background: #fff;
   }
 }
 
@@ -533,6 +583,13 @@
   .crx-episode__wrapper { gap: 5px; }
   .crx-empty { gap: 3px; font-size: 12px; }
 }
+// 面板实际可用高度由悬浮条位置决定，矮面板也要留出选集空间。
+@container playlist (max-height: 360px) {
+  .crx-content-popup__header { padding: 7px 12px; }
+  .crx-content-popup__body { padding-block: 0 6px; }
+  .crx-content-popup__control { padding-block: 4px; margin-bottom: 5px; }
+  .crx-episode { gap: 4px; }
+}
 @media (max-height: 390px) {
   .crx-timing {
     &__episode { font-size: 12px; }
@@ -562,7 +619,7 @@
 .crx-barrage-text {
   display: flex;
   align-items: center;
-  color: orange;
+  color: #fff;
   text-shadow: -1px -1px rgba(#000, 85%), 1px -1px rgba(#000, 85%), -1px 1px rgba(#000, 85%), 1px 1px rgba(#000, 85%);
 }
 
@@ -660,4 +717,90 @@
 
 @media (prefers-reduced-motion: reduce) {
   .crx-content, .crx-content * { transition-duration: 0s !important; animation-duration: 0s !important; }
+}
+
+.crx-episode__nav, .crx-video-list__filters, .crx-mode-buttons, .crx-display-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+
+  button {
+    @include typeface;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex: none;
+    gap: 4px;
+    color: $muted;
+    background: #ffffff91;
+    border: 1px solid $edge;
+    border-radius: 15px;
+    font-weight: 550;
+    font-size: 12px;
+    padding: 5px 10px;
+    white-space: nowrap;
+    &:disabled { opacity: .48; cursor: default; }
+    &:hover:not(:disabled) { background: white; color: $brand; }
+    &[aria-pressed="true"] { background: #e2e8ff; border-color: #b7c3fe; color: #3542be; }
+    &:focus-visible { outline: 2px solid $brand; }
+  }
+}
+.crx-episode__nav {
+  .crx-episode__resume { display: block; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: #3844c9; }
+}
+.crx-episode__wrapper .episode-item {
+  position: relative;
+  &[data-current="true"]:not(.el-button--primary) { border-color: $brand; color: #3844c9; }
+  &[data-played="true"]::after {
+    content: '';
+    position: absolute;
+    bottom: 3px;
+    left: calc(50% - 6px);
+    width: 12px;
+    height: 3px;
+    border-radius: 4px;
+    background: #46b497;
+  }
+  &[data-played="true"].el-button--primary::after { background: #c2ffe9; }
+}
+
+.crx-video-list__filters { flex: none; flex-wrap: wrap; .el-segmented { flex: 1; min-width: 145px; } }
+.crx-video-list__hint { grid-column: 1 / -1; text-align: center; font-size: 13px; color: $muted; padding: 25px 0; }
+.crx-video-card {
+  position: relative;
+  cursor: grab;
+  &.is-target .video-item { border-color: $brand; background: #dae3ff; }
+  .video-item.marked { padding-left: 21px; }
+  &__marks {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 6px;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    color: $brand;
+    font-size: 13px;
+    .el-icon[title="已收藏"] { color: #b56800; }
+  }
+}
+
+.crx-display-options {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid $edge;
+}
+.crx-mode-buttons { margin: 6px 0; button { flex: 1; padding-inline: 3px; } }
+.crx-display-row {
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: 13px;
+  flex-wrap: wrap;
+  padding-top: 3px;
+  .el-segmented { width: 130px; }
+}
+@media (max-width: 290px), (max-height: 350px) {
+  .crx-episode__nav { gap: 3px; button { font-size: 11px; padding: 3px 5px; } }
 }

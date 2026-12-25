@@ -226,12 +226,26 @@ async function addVideo(result: SearchResult) {
  * 交给页面弹确认框：参数解析（爱奇艺要读页面 DOM）与保存都在内容脚本里完成。
  * 成功时页面已经在弹窗了，popup 随即关闭，免得挡住它。
  */
-function handlePageAdd() {
+async function handlePageAdd() {
   const tab = pageTab.value
   if (!tab)
     return
 
   pageAdding.value = true
+
+  try {
+    const ready = await chrome.tabs.sendMessage(tab.id, { type: MessageType.PREPARE_PANEL })
+    if (ready?.status !== 1) {
+      pageAdding.value = false
+      ElMessage.error(ready?.message || '请刷新页面后重试')
+      return
+    }
+  }
+  catch {
+    pageAdding.value = false
+    ElMessage.error('未能连接当前页面，请刷新后重试')
+    return
+  }
 
   chrome.tabs.sendMessage(tab.id, { type: MessageType.OPEN_ADD_PANEL }, (response) => {
     pageAdding.value = false

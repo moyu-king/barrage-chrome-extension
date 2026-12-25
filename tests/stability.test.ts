@@ -1,14 +1,18 @@
-import type { Barrage, BarrageResponse } from '../src/shared/models'
+import type { Barrage, BarrageResponse, Video } from '../src/shared/models'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { requestWithRetry } from '../src/service/barrage-request'
 import { createBarrageTasks } from '../src/service/barrage-tasks'
+import { makeBackup, newVideos, readBackup } from '../src/shared/backup'
 import { applyTimingEdit, getEpisodeOffset, MAX_OFFSET_MS, normalizeOffset } from '../src/shared/barrage-timing'
+import { applyHistoryEdit, compareVideos, moveVideos, resumeSeconds } from '../src/shared/library'
 import { BarrageMode, Platform } from '../src/shared/models'
+import { siteKey } from '../src/shared/site'
 import { BarrageCache } from '../src/utils/barrage-cache'
 import { createBarrageClock, formatOffset, getOffsetShortcut } from '../src/utils/barrage-clock'
-import { DEFAULT_BARRAGE_SETTINGS, filterBarragesForDisplay, prepareBarrages, sampleBarrages } from '../src/utils/barrage-settings'
+import { barrageColor } from '../src/utils/barrage-renderer'
+import { DEFAULT_BARRAGE_SETTINGS, filterBarragesForDisplay, mergeBarrages, normalizeBarrageSettings, prepareBarrages, sampleBarrages } from '../src/utils/barrage-settings'
 import { getContextMenuPosition, getPanelLayout } from '../src/utils/panel-layout'
 import { getVideoIdentity, hasIdentityOverlap } from '../src/utils/video-identity'
 
@@ -48,13 +52,14 @@ test('预处理不改变原数组；相同时间优先高权重；满密度仍�
   const prepared = prepareBarrages(items)
   assert.equal(items[0].offset, 900)
   assert.equal(prepared.scroll[0].weight, 9)
-  const sampled = sampleBarrages(prepared, 2, 100)
+  const sampled = sampleBarrages(prepared, 2, 100, { mergeDuplicates: false })
   const widths = new WeakMap<Barrage, number>()
   const layout = (width: number) => filterBarragesForDisplay(sampled, 2, { ...DEFAULT_BARRAGE_SETTINGS, density: 100 }, width, 25, widths)
   const [scroll, special] = layout(950)
   assert.equal(scroll.filter(item => item.offset === 0).length, 1)
   assert.equal(scroll[0].weight, 9)
   assert.equal(special[0], items[3])
+  assert(widths.has(items[2]))
   assert.equal(widths.get(items[2]), layout(1920)[0][0].width)
 })
 
@@ -262,4 +267,99 @@ test('偏移快捷键不拦截网页输入、输入法或浏览器导航', () =>
   assert.equal(key('Period', { isComposing: true }), 0)
   assert.equal(key('Period', { composedPath: () => [{ isContentEditable: true }] }), 0)
   assert.equal(key('Period', { composedPath: () => [{ matches: () => true }] }), 0)
+})
+
+test('重复弹幕以第一条起算十秒，分开顶部和底部，保留首条时间与最高权重', () => {
+  const rows = [comment(100, 1), comment(101, 2, BarrageMode.TOP), comment(102, 3, BarrageMode.BOTTOM), comment(9010, 4), comment(10100, 9), comment(10101, 6)]
+  const copy = structuredClone(rows)
+  const merged = mergeBarrages(rows)
+  assert.deepEqual(merged, [{ ...comment(100, 9), content: '测试弹幕 × 3' }, rows[1], rows[2], rows[5]])
+  assert.deepEqual(rows, copy)
+  assert.deepEqual(sampleBarrages(prepareBarrages(rows), 2, 100, { mergeDuplicates: false }).scroll, [rows[0], ...rows.slice(3)])
+})
+
+test('满密度仍可独立隐藏三种弹幕，原始列表与预处理入口一致', () => {
+  const rows = [comment(0), comment(0, 1, BarrageMode.TOP), comment(0, 1, BarrageMode.BOTTOM)]
+  const settings = { ...DEFAULT_BARRAGE_SETTINGS, density: 100, showScroll: false, showTop: false }
+  const sampled = sampleBarrages(prepareBarrages(rows), 3, 100, settings)
+  assert.deepEqual(sampled, { scroll: [], special: [rows[2]] })
+  assert.deepEqual(filterBarragesForDisplay(rows, 3, settings, 900, 100), [[], [rows[2]]])
+  assert.deepEqual(sampleBarrages(prepareBarrages(rows), 1, 100, { showBottom: false }).special, [rows[1]])
+  assert.deepEqual(normalizeBarrageSettings({ rows: 6 }), DEFAULT_BARRAGE_SETTINGS)
+})
+
+test('稀疏剧集保留低权重和短弹幕，密集剧集沿用各平台阈值', () => {
+  const rows = Array.from({ length: 30 }, (_, i) => ({ ...comment(i * 10000, 2), content: String(i) }))
+  const prepared = prepareBarrages(rows)
+  assert.deepEqual(sampleBarrages(prepared, Platform.TENCENT, 20, {}, 300).scroll, rows)
+  assert.equal(sampleBarrages(prepared, Platform.TENCENT, 60, {}, 60).scroll.length, 0)
+  assert(sampleBarrages(prepared, Platform.BILIBILI, 60, {}, 60).scroll.length > 0)
+  assert.equal(sampleBarrages(prepareBarrages([comment(0, 0)]), Platform.IQIYI, 20).scroll.length, 1)
+})
+
+test('原色只接受十六进制颜色，其余使用白色', () => {
+  assert.equal(barrageColor('color:#00ff01'), '#00ff01')
+  assert.equal(barrageColor('{"fontColor":"0xCC3322"}'), '#CC3322')
+  assert.equal(barrageColor('color: #fff; background:blue'), '#fff')
+  assert.equal(barrageColor('color:#123456; display:none'), '#fff')
+  assert.equal(barrageColor('{bad'), '#fff')
+})
+
+test('选集、已播放和分集进度分开记录，上一集的迟到保存不覆盖当前集', () => {
+  const first = applyHistoryEdit(undefined, { id: 1, vid: 'a', action: 'select' })
+  assert.deepEqual(first, { lastVid: 'a', played: [], positions: {} })
+  const played = applyHistoryEdit(first, { id: 1, vid: 'a', action: 'played' })
+  const next = applyHistoryEdit(played, { id: 1, vid: 'b', action: 'select' })
+  const saved = applyHistoryEdit(next, { id: 1, vid: 'a', action: 'progress', seconds: 42.8 })
+  assert.deepEqual(saved, { lastVid: 'b', played: ['a'], positions: { a: 42 } })
+  assert.deepEqual(applyHistoryEdit(saved, { id: 1, vid: 'a', action: 'played' }), saved)
+  assert.deepEqual(next.positions, {})
+  assert.equal(resumeSeconds(saved, 'a', 43), 42)
+  assert.equal(resumeSeconds(saved, 'a', 42), 0)
+  assert.equal(resumeSeconds(saved, 'b', 43), 0)
+  assert.deepEqual(applyHistoryEdit(saved, { id: 1, vid: 'a', action: 'progress', seconds: 0 }).positions, {})
+  assert.throws(() => applyHistoryEdit(saved, { id: 1, vid: 'a', action: 'progress', seconds: Number.NaN }))
+})
+
+function series(id: number): Video {
+  return { id, name: `剧集${id}`, platform: Platform.BILIBILI, params: { season_id: id } }
+}
+
+test('置顶优先，拖动只修改同平台同分组的顺序', () => {
+  const videos = [series(1), series(2), { ...series(3), pinned: true }, { ...series(4), platform: Platform.IQIYI }]
+  assert.deepEqual(moveVideos(videos, 1, 3), [])
+  assert.deepEqual(moveVideos(videos, 1, 4), [])
+  const changes = moveVideos(videos, 1, 2)
+  assert.deepEqual(changes.map(v => v.id), [2, 1])
+  assert.deepEqual([...changes, ...videos.slice(2)].sort(compareVideos).map(v => v.id), [3, 2, 1, 4])
+  assert.equal(videos[0].order, undefined)
+})
+
+test('备份往返保留顺序、标记、进度、偏移和设置，去除本地 ID 并跳过重复', () => {
+  const favorite = { ...series(2), favorite: true, pinned: true, timing: { revision: 1, seriesMs: 200, byEpisode: { a: 0 } }, history: { lastVid: 'a', played: ['a'], positions: { a: 42 } } }
+  const backup = makeBackup([series(1), favorite], { showTop: false, originalColor: true }, true)
+  const data = readBackup(JSON.parse(JSON.stringify(backup)))
+  assert.deepEqual(data.videos.map(v => v.name), [favorite.name, series(1).name])
+  assert.equal(data.videos[0].id, undefined)
+  assert.deepEqual(data.videos[0].history, favorite.history)
+  assert.deepEqual(data.videos[0].timing, favorite.timing)
+  assert(data.videos[0].favorite && data.videos[0].pinned && data.descending && data.settings.originalColor && !data.settings.showTop)
+  assert.deepEqual(newVideos([series(1)], [...data.videos, ...data.videos]), [data.videos[0]])
+  assert.deepEqual(makeBackup(data.videos, data.settings, data.descending), backup)
+})
+
+test('导入拒绝未知版本、缺失平台参数、异常进度和不完整配置', () => {
+  const data = makeBackup([series(1)], undefined, false)
+  assert.throws(() => readBackup({ ...data, version: 2 }))
+  assert.throws(() => readBackup({ ...data, settings: {} }))
+  assert.throws(() => readBackup({ ...data, videos: [{ ...series(1), params: {} }] }))
+  assert.throws(() => readBackup({ ...data, videos: [{ ...series(1), history: { lastVid: 'a', played: [], positions: { a: -1 } } }] }))
+  assert.throws(() => readBackup({ ...data, videos: [{ ...series(1), params: { season_id: '__proto__' } }] }))
+})
+
+test('站点开关按主机名区分，所有本地文件共用设置，忽略浏览器内部页', () => {
+  assert.equal(siteKey('https://TV.example.com:443/abc?q=example'), 'site:tv.example.com')
+  assert.equal(siteKey('file:///D:/example.mp4'), 'site:file')
+  assert.equal(siteKey('chrome://extensions'), '')
+  assert.equal(siteKey(''), '')
 })

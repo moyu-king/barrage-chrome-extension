@@ -3,6 +3,7 @@ import type { ScrollbarInstance } from 'element-plus'
 import type { Episode } from '@/shared/models'
 
 import { ArrowLeftBold, Sort } from '@element-plus/icons-vue'
+import { resumeSeconds } from '@/shared/library'
 import { contentInjectionKey } from '@/symbol'
 import ScrollLabel from './scroll-label.ce.vue'
 
@@ -16,6 +17,7 @@ const {
   episodesMap,
   videoMap,
   isEpisodeOrderDesc,
+  isCustomPlay,
 } = inject(contentInjectionKey)!
 
 const prefix = 'crx-episode'
@@ -71,6 +73,34 @@ const videoName = computed(() => {
   return video?.name ?? '???'
 })
 
+const history = computed(() => videoMap.value.get(selectedVideoId.value)?.history)
+const played = computed(() => new Set(history.value?.played))
+const current = computed(() => selectedEpisode.value?.vid ?? history.value?.lastVid)
+const currentIndex = computed(() => episodes.value.findIndex(item => item.vid === current.value))
+const last = computed(() => episodes.value[currentIndex.value])
+const resumeLabel = computed(() => {
+  if (!last.value)
+    return ''
+  const seconds = resumeSeconds(history.value, last.value.vid, Math.round(last.value.duration / 1000))
+  const time = isCustomPlay.value && seconds ? ` · ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : ''
+  const title = getEpisodeTitle(last.value)
+  return (/^\d+$/.test(title) ? `第 ${title} 集` : title) + time
+})
+
+function locateEpisode() {
+  const container = scrollbarRef.value?.wrapRef
+  const item = container?.querySelector('[data-current="true"]')
+  if (!container || !item)
+    return
+  const rect = item.getBoundingClientRect()
+  const area = container.getBoundingClientRect()
+  if (rect.top < area.top || rect.bottom > area.bottom)
+    container.scrollTop += rect.top - area.top - (area.height - rect.height) / 2
+}
+
+onMounted(locateEpisode)
+watch(current, locateEpisode, { flush: 'post' })
+
 function backVideoList() {
   selectedVideoId.value = undefined
 }
@@ -111,6 +141,17 @@ function episodeItemClass(episode: Episode) {
         <span>{{ isEpisodeOrderDesc ? '倒序' : '正序' }}</span>
       </div>
     </div>
+    <div v-if="last" class="crx-episode__nav">
+      <button type="button" :disabled="currentIndex <= 0" @click="emit('select', episodes[currentIndex - 1])">
+        上一集
+      </button>
+      <button type="button" :title="resumeLabel" class="crx-episode__resume" @click="selectedEpisode ? locateEpisode() : emit('select', last)">
+        {{ selectedEpisode ? '当前' : '继续' }} · {{ resumeLabel }}
+      </button>
+      <button type="button" :disabled="currentIndex >= episodes.length - 1" @click="emit('select', episodes[currentIndex + 1])">
+        下一集
+      </button>
+    </div>
     <el-scrollbar ref="scrollbarRef">
       <template v-for="group in episodesGroup" :key="group.season">
         <div v-if="episodesGroup.length > 1 && group.season" :class="`${prefix}__season`">
@@ -122,7 +163,9 @@ function episodeItemClass(episode: Episode) {
             :key="episode.vid"
             :loading="loadingVId === episode.vid"
             :type="selectedEpisode?.vid === episode.vid ? 'primary' : undefined"
-            :title="getEpisodeTitle(episode)"
+            :data-current="current === episode.vid"
+            :data-played="played.has(episode.vid)"
+            :title="getEpisodeTitle(episode) + (played.has(episode.vid) ? ' · 已播放' : '')"
             :class="episodeItemClass(episode)"
             class="episode-item"
             @click="emit('select', episode)"

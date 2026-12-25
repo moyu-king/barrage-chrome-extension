@@ -14,9 +14,14 @@ export interface BarragePlaybackSettings {
   fontSize: number
   /** 弹幕不透明度，百分比（10 ~ 100） */
   opacity: number
+  showScroll: boolean
+  showTop: boolean
+  showBottom: boolean
+  mergeDuplicates: boolean
+  originalColor: boolean
 }
 
-export type BarrageLayoutSettings = Omit<BarragePlaybackSettings, 'opacity'>
+export type BarrageLayoutSettings = Pick<BarragePlaybackSettings, 'speed' | 'displayArea' | 'density' | 'fontSize'>
 
 export const DEFAULT_BARRAGE_SETTINGS: BarragePlaybackSettings = {
   speed: 1,
@@ -25,6 +30,11 @@ export const DEFAULT_BARRAGE_SETTINGS: BarragePlaybackSettings = {
   fontSize: 16,
   // 沿用引入该设置项之前的硬编码值，老用户观感不变
   opacity: 85,
+  showScroll: true,
+  showTop: true,
+  showBottom: true,
+  mergeDuplicates: true,
+  originalColor: false,
 }
 
 /** 参考 Bilibili：不透明度最低 10%，不允许拖到全透明 */
@@ -105,6 +115,11 @@ export function normalizeBarrageSettings(
     displayArea,
     density: Math.round(clamp(Number(value?.density) || DEFAULT_BARRAGE_SETTINGS.density, 20, 100)),
     fontSize: Math.round(clamp(Number(value?.fontSize) || DEFAULT_BARRAGE_SETTINGS.fontSize, 12, 32)),
+    showScroll: value?.showScroll !== false,
+    showTop: value?.showTop !== false,
+    showBottom: value?.showBottom !== false,
+    mergeDuplicates: value?.mergeDuplicates !== false,
+    originalColor: value?.originalColor === true,
     opacity: Math.round(clamp(Number(value?.opacity) || DEFAULT_BARRAGE_SETTINGS.opacity, MIN_BARRAGE_OPACITY, 100)),
   }
 }
@@ -180,7 +195,7 @@ function sampleEvenly(items: Barrage[], density: number) {
   })
 }
 
-function limitSpecialBarrages(items: Barrage[], profile: DensityProfile, density: number) {
+function limitSpecialBarrages(items: readonly Barrage[], profile: DensityProfile, density: number) {
   if (density >= 100)
     return items
 
@@ -305,16 +320,52 @@ export function prepareBarrages(items: readonly Barrage[]): PreparedBarrages {
   return { scroll: scroll.sort(compare), special: special.sort(compare) }
 }
 
-/** 不依赖字号、速度或舞台尺寸，窗口变化时不重复做权重筛选和抽样。 */
-export function sampleBarrages(prepared: PreparedBarrages, platform: Platform, density: number): PreparedBarrages {
+/** 输入已按时间排序。按第一条起算 10 秒，固定弹幕按位置分别合并，保留最高权重。 */
+export function mergeBarrages(items: readonly Barrage[]) {
+  const result: Barrage[] = []
+  const groups = new Map<string, { index: number, count: number }>()
+  for (const item of items) {
+    const mode = item.mode === BarrageMode.TOP || item.mode === BarrageMode.BOTTOM ? item.mode : 0
+    const key = `${mode}:${item.content.trim()}`
+    const group = groups.get(key)
+    if (!group || item.offset - result[group.index].offset > 10000) {
+      groups.set(key, { index: result.length, count: 1 })
+      result.push(item)
+      continue
+    }
+    const first = result[group.index]
+    group.count++
+    result[group.index] = {
+      ...first,
+      content: `${item.content.trim()} × ${group.count}`,
+      weight: Math.max(first.weight, item.weight),
+    }
+  }
+  return result
+}
+
+/** 少量弹幕跳过权重和比例抽样，仍受用户选择的模式、固定限流和滚动轨道约束。 */
+export function sampleBarrages(
+  prepared: PreparedBarrages,
+  platform: Platform,
+  density: number,
+  options: Partial<BarragePlaybackSettings> = {},
+  durationSeconds = 0,
+): PreparedBarrages {
   const profile = DENSITY_PROFILES[platform] ?? DENSITY_PROFILES[Platform.BILIBILI]
-  if (density >= 100)
-    return prepared
   const minimumWeight = getMinimumWeight(profile, density)
-  const keep = (item: Barrage) => !(item.content.length < profile.minContentLength || item.weight < minimumWeight)
+  const keep = (item: Barrage) => item.content.length >= profile.minContentLength && !(item.weight < minimumWeight)
+  function sample(items: readonly Barrage[]) {
+    const merged = options.mergeDuplicates === false ? items : mergeBarrages(items)
+    if (density >= 100 || merged.length <= Math.max(10, durationSeconds / 10))
+      return merged
+    const eligible = merged.filter(keep)
+    return eligible.length < 5 ? eligible : sampleEvenly(eligible, density)
+  }
+  const special = prepared.special.filter(item => item.mode === BarrageMode.TOP ? options.showTop !== false : options.showBottom !== false)
   return {
-    scroll: sampleEvenly(prepared.scroll.filter(keep), density),
-    special: limitSpecialBarrages(sampleEvenly(prepared.special.filter(keep), density), profile, density),
+    scroll: options.showScroll === false ? [] : sample(prepared.scroll),
+    special: limitSpecialBarrages(sample(special), profile, density),
   }
 }
 
@@ -322,7 +373,7 @@ export function sampleBarrages(prepared: PreparedBarrages, platform: Platform, d
 export function filterBarragesForDisplay(
   source: PreparedBarrages | readonly Barrage[] | undefined,
   platform: Platform,
-  layout: BarrageLayoutSettings,
+  layout: BarrageLayoutSettings & Partial<BarragePlaybackSettings>,
   stageWidth: number,
   stageHeight: number,
   widths = new WeakMap<Barrage, number>(),
@@ -331,7 +382,7 @@ export function filterBarragesForDisplay(
   // 保留一次性处理原始数据的入口。播放组件传预处理结果，调整布局时不重复排序和抽样。
   const sampled = source && 'scroll' in source
     ? source
-    : sampleBarrages(prepareBarrages(source ?? []), platform, settings.density)
+    : sampleBarrages(prepareBarrages(source ?? []), platform, settings.density, settings)
   const profile = DENSITY_PROFILES[platform] ?? DENSITY_PROFILES[Platform.BILIBILI]
   return [
     selectNonOverlappingScrollBarrages(

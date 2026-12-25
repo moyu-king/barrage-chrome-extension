@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import type { MediaEventType } from 'danmaku'
-import type { Barrage, BarrageResponse, EmojiInfo, Episode, Video } from '@/shared/models'
+import type { Barrage, EmojiInfo, Episode, Video } from '@/shared/models'
 
 import {
   Clock,
@@ -8,55 +7,45 @@ import {
   Film,
   Operation,
   Refresh,
-  RefreshLeft,
-  RefreshRight,
   Setting,
   Switch,
-  VideoPause,
-  VideoPlay,
 } from '@element-plus/icons-vue'
 import Danmaku from 'danmaku'
 import { ElMessage, ElNotification } from 'element-plus'
 import { useBarrageTiming } from '@/hooks/useBarrageTiming'
 import { useCatchMoveMouse } from '@/hooks/useCatchMouseMove'
+import { useCustomPlayback } from '@/hooks/useCustomPlayback'
 import { useDraggableRail } from '@/hooks/useDraggableRail'
+import { useEpisodeLoader } from '@/hooks/useEpisodeLoader'
 import { useIframeMouseBridge } from '@/hooks/useIframeMouseBridge'
 import { MessageType } from '@/message-type'
 import { MAX_OFFSET_MS } from '@/shared/barrage-timing'
+import { applyHistoryEdit } from '@/shared/library'
 import { Platform } from '@/shared/models'
 import { contentInjectionKey } from '@/symbol'
-import { BarrageCache } from '@/utils/barrage-cache'
 import { createBarrageClock, formatOffset, getOffsetShortcut } from '@/utils/barrage-clock'
 import { createDanmakuComments } from '@/utils/barrage-renderer'
 import {
   BASE_BARRAGE_SPEED,
   DEFAULT_BARRAGE_SETTINGS,
   filterBarragesForDisplay,
-  MIN_BARRAGE_OPACITY,
   normalizeBarrageSettings,
-  prepareBarrages,
   sampleBarrages,
 } from '@/utils/barrage-settings'
 import { resolveManualAddFromDocument } from '@/utils/manual-add'
 import { getPanelLayout } from '@/utils/panel-layout'
 import { buildVideoIdentityIndex, getVideoIdentity, hasIdentityOverlap } from '@/utils/video-identity'
+import DisplaySettings from './display-settings.vue'
 import EpisodeList from './episode-list.vue'
+import PlaybackControls from './playback-controls.vue'
 import VideoList from './video-list.ce.vue'
 
 const videos = ref<Video[]>([])
 const activeMenu = ref(Platform.TENCENT)
+const favoritesOnly = ref(false)
 const emojiMap = ref(new Map<Video['id'], EmojiInfo[]>())
 const episodesMap = ref(new Map<number, Episode[]>())
 const selectedVideoId = ref<Video['id']>() // 此为插件内保存的视频id
-// 自动模式下返回列表仍可继续播放，浏览中的视频与播放中的视频不是同一个状态。
-const playbackVideoId = ref<number>()
-const selectedEpisode = ref<Episode | null>(null)
-const loadingVId = ref<string>()
-// 原始弹幕只整集替换。缓存、每条记录和引擎持有的 DOM 不参与深层响应式跟踪。
-const barrageCache = new BarrageCache()
-const currentBarrages = shallowRef(prepareBarrages([]))
-let pendingRequest: string | undefined
-let episodeRequest = 0
 let disposed = false
 
 const videoMap = computed(() => {
@@ -75,6 +64,36 @@ const videoGroup = computed(() => {
     return acc
   }, {} as Record<Platform, Video[]>)
 })
+
+const offsetToast = ref('')
+let toastTimer: ReturnType<typeof setTimeout> | undefined
+
+/* ==================== 弹幕容器 ==================== */
+let danmaku: Danmaku | null = null
+let specialDanmaku: Danmaku | null = null
+let barrageClock: ReturnType<typeof createBarrageClock> | null = null
+
+const dialog = ref<HTMLElement>()
+const scrollBarrageEl = ref<HTMLElement>()
+const specialBarrageEl = ref<HTMLElement>()
+const showAddPanel = ref(false)
+const initialized = ref(false)
+const isCustomPlay = ref(false) // 播放模式，自动/自定义
+const isEpisodeOrderDesc = ref(false) // 剧集列表排序，正序/倒序
+const barrageSettings = reactive({ ...DEFAULT_BARRAGE_SETTINGS })
+
+const { playbackVideoId, selectedEpisode, loadingVId, playLoading, currentBarrages, selectEpisode, clearEpisode, barrageCache } = useEpisodeLoader(
+  videoMap,
+  selectedVideoId,
+  isCustomPlay,
+  dialog,
+  () => {
+    clearTimeout(toastTimer)
+    offsetToast.value = ''
+    destroyDanmaku()
+  },
+  () => initDanmaku(true),
+)
 
 const currentEmojiMap = computed(() => {
   const emojis = emojiMap.value.get(playbackVideoId.value) ?? []
@@ -105,20 +124,22 @@ function ensureActiveMenu() {
     activeMenu.value = videos.value[0].platform
 }
 
-function upsertVideo(video: Video, renamed = false) {
+function upsertVideo(video: Video, updated = false) {
   libraryRevision++
   const idx = videos.value.findIndex(v => v.id === video.id)
   if (idx >= 0) {
+    if ((videos.value[idx].revision ?? 0) > (video.revision ?? 0))
+      return
     const saved = videos.value[idx].timing
     if (saved && saved.revision > (video.timing?.revision ?? 0))
       video.timing = saved
-    videos.value.splice(idx, 1, video)
+    Object.assign(videos.value[idx], video)
   }
-  else if (!renamed) {
+  else if (!updated) {
     videos.value.push(video)
   }
 
-  if (!renamed)
+  if (!updated)
     activeMenu.value = video.platform
 }
 
@@ -135,36 +156,12 @@ function removeVideo(id: number) {
   ensureActiveMenu()
 }
 
-/* ==================== 弹幕容器 ==================== */
-let danmaku: Danmaku | null = null
-let specialDanmaku: Danmaku | null = null
-let barrageClock: ReturnType<typeof createBarrageClock> | null = null
-
-const dialog = ref<HTMLElement>()
-const scrollBarrageEl = ref<HTMLElement>()
-const specialBarrageEl = ref<HTMLElement>()
-const showAddPanel = ref(false)
-const initialized = ref(false)
-const isCustomPlay = ref(false) // 播放模式，自动/自定义
-const isEpisodeOrderDesc = ref(false) // 剧集列表排序，正序/倒序
-const barrageSettings = reactive({ ...DEFAULT_BARRAGE_SETTINGS })
-
 const currentPlatform = computed(() => {
   const id = playbackVideoId.value ?? selectedVideoId.value
   if (id != null)
     return videoMap.value.get(id)?.platform ?? activeMenu.value
 
   return activeMenu.value
-})
-
-const currentPlatformName = computed(() => {
-  const names: Record<Platform, string> = {
-    [Platform.BILIBILI]: '哔哩哔哩',
-    [Platform.TENCENT]: '腾讯视频',
-    [Platform.IQIYI]: '爱奇艺',
-  }
-
-  return names[currentPlatform.value]
 })
 
 // 只跟踪影响排布的设置；拖动不透明度只更新两个舞台，不重新过滤、排轨或重建实例。
@@ -179,100 +176,13 @@ const barrageContainerStyle = computed(() => ({
   opacity: barrageOpacity.value,
 }))
 
-const displayAreaOptions = [
-  { label: '1/8', value: 12.5 },
-  { label: '1/4', value: 25 },
-  { label: '1/2', value: 50 },
-  { label: '3/4', value: 75 },
-  { label: '全屏', value: 100 },
-]
-
-const densityLevel = computed(() => {
-  if (barrageSettings.density <= 30)
-    return '稀疏'
-  if (barrageSettings.density <= 50)
-    return '较少'
-  if (barrageSettings.density <= 70)
-    return '标准'
-  if (barrageSettings.density <= 90)
-    return '较多'
-  return '密集'
-})
-
-/* ==================== 伪造媒体的事件表 ==================== */
-/**
- * Danmaku 库是事件驱动的（构造时绑定 play/playing/pause/waiting/seeking），
- * 把 addEventListener 实现成空函数等于废掉库的全部能力。
- * 这里手写事件表补上：暂停 = 库自己停掉 RAF、弹幕冻在原地；seek = 库自己重算游标。
- *
- * 不能用 class extends EventTarget —— reactive() 的 Proxy 会破坏 EventTarget 的内部槽，
- * dispatchEvent 会抛 Illegal invocation。下面这些方法不依赖 this，可以安全放进 reactive 对象。
- */
-type MediaEventHandler = () => void
-
-const mediaListeners = new Map<MediaEventType, Set<MediaEventHandler>>()
-
-function addMediaListener(type: MediaEventType, handler: MediaEventHandler) {
-  let set = mediaListeners.get(type)
-
-  if (!set) {
-    set = new Set()
-    mediaListeners.set(type, set)
-  }
-
-  set.add(handler)
-}
-
-function removeMediaListener(type: MediaEventType, handler: MediaEventHandler) {
-  mediaListeners.get(type)?.delete(handler)
-}
-
-/** 只派发 play / pause / seeking —— 库绑的 playing / waiting 是缓冲语义，伪造媒体没有缓冲 */
-function emitMediaEvent(type: MediaEventType) {
-  const set = mediaListeners.get(type)
-
-  if (!set?.size)
-    return
-
-  // 快照后再遍历：handler 内部可能触发 destroy → unbindEvents 修改同一个 Set
-  for (const handler of [...set])
-    handler()
-}
-
-/** 防御：构造中途抛异常会留下孤儿 handler */
-function clearMediaListeners() {
-  mediaListeners.clear()
-}
-
-// 自定义播放模式变量
-const fakeMedia = reactive({
-  currentTime: 0, // s，单位是秒，与播放时钟一致
-  paused: true, // 关键：构造库实例时据此决定是否自动开播，true 表示停在原地
-  playbackRate: 1,
-  addEventListener: addMediaListener,
-  removeEventListener: removeMediaListener,
-})
-
-/* ==================== 播放时钟 ==================== */
-let rafId: number | null = null
-let lastFrameWall = 0 // performance 时间基准(ms)，0 = 未播种
-let resumeAfterSeek = false
-const MAX_FRAME_DELTA = 0.25 // s，单帧最大推进量（兜底）
-const STEP_SECONDS = 10
-
-const isPlaying = ref(false) // 用户意图，唯一的播放态来源
-const isSeeking = ref(false) // 是否正在拖动进度条
-const loopEnabled = ref(false) // 循环播放，仅会话内有效
-const playLoading = computed(() => loadingVId.value != null)
-
-// 全模块唯一的时长来源，单位统一为秒（Episode.duration 是毫秒）
-const totalDuration = computed(() => {
-  const ms = selectedEpisode.value?.duration ?? 0
-
-  return ms > 0 ? Math.max(1, Math.round(ms / 1000)) : 0
-})
-
-const canControl = computed(() => isCustomPlay.value && !playLoading.value && totalDuration.value > 0)
+const { fakeMedia, isPlaying, controls, history, stopPlayback, clearMediaListeners, formatTime } = useCustomPlayback(
+  selectedEpisode,
+  videoMap,
+  isCustomPlay,
+  playLoading,
+  () => ElMessage.warning({ message: '本次播放记录未保存', appendTo: dialog.value }),
+)
 
 /* ==================== 时间偏移 ==================== */
 const timingOpen = ref(false)
@@ -283,8 +193,6 @@ const { offsetMs, seriesMs, hasOverrides, episodeLabel, setOffset, syncTiming } 
   (message, error) => ElMessage({ message, type: error ? 'error' : 'success', appendTo: dialog.value }),
 )
 const canAdjust = computed(() => !!episodeLabel.value && !playLoading.value)
-const offsetToast = ref('')
-let toastTimer: ReturnType<typeof setTimeout> | undefined
 let shortcutFrame: Document | null = null
 
 watch(offsetMs, value => barrageClock?.setOffset(value), { flush: 'sync' })
@@ -314,16 +222,6 @@ function handleOffsetShortcut(event: KeyboardEvent) {
   toastTimer = setTimeout(() => {
     offsetToast.value = ''
   }, 1200)
-}
-
-const displayMinute = computed(() => Math.floor(fakeMedia.currentTime / 60))
-const displaySecond = computed(() => Math.floor(fakeMedia.currentTime % 60))
-
-/** 秒 → mm:ss */
-function formatTime(seconds: number) {
-  const total = Math.max(0, Math.floor(seconds || 0))
-
-  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
 }
 
 // 播放模式选项变化监听
@@ -438,6 +336,8 @@ const sampledBarrages = computed(() => sampleBarrages(
   currentBarrages.value,
   currentPlatform.value,
   barrageSettings.density,
+  barrageSettings,
+  (selectedEpisode.value?.duration ?? 0) / 1000,
 ))
 let measuredWidths = new WeakMap<Barrage, number>()
 watch(() => barrageSettings.fontSize, () => {
@@ -452,7 +352,7 @@ const barrageFilterGroup = computed(() => filterBarragesForDisplay(
   measuredWidths,
 ))
 
-function initDanmaku() {
+function initDanmaku(resume = false) {
   if (!scrollBarrageEl.value || !specialBarrageEl.value || danmaku)
     return
 
@@ -487,12 +387,19 @@ function initDanmaku() {
   }
 
   if (!video) {
+    if (!isCustomPlay.value && playbackVideoId.value != null)
+      selectedVideoId.value = playbackVideoId.value
     // 仅本页降级，不能经 setCustomPlay 持久化或递归初始化。
     isCustomPlay.value = true
   }
 
   // 清掉上次构造失败可能残留的 handler
   clearMediaListeners()
+  if (playbackVideoId.value != null && selectedEpisode.value) {
+    const seconds = history.start(playbackVideoId.value, selectedEpisode.value, video)
+    if (resume && !video)
+      fakeMedia.currentTime = seconds
+  }
   // 唯一写点，必须在构造之前：库据 media.paused 决定是否自动 seek + 开播
   fakeMedia.paused = !isPlaying.value
   // 普通同源 iframe 的键盘事件同样不会冒泡到顶层文档。
@@ -506,6 +413,7 @@ function initDanmaku() {
     barrageFilterGroup.value,
     barrageLayout.value.fontSize,
     () => currentEmojiMap.value,
+    barrageSettings.originalColor,
   )
   danmaku = new Danmaku({
     media,
@@ -532,118 +440,13 @@ function destroyInstances() {
   specialDanmaku?.destroy()
   specialDanmaku = null
   barrageClock = null
+  history.unbind()
   bindShortcutFrame()
 }
 
-/** 完全停止：停表 + 暂停态 + 销毁实例 + 可选复位时间 */
-function destroyDanmaku(resetTime = true) {
-  stopTimeDriver()
-  isPlaying.value = false
-  isSeeking.value = false
-  resumeAfterSeek = false
+function destroyDanmaku() {
+  stopPlayback()
   destroyInstances()
-
-  if (resetTime)
-    fakeMedia.currentTime = 0
-}
-
-/* ==================== 播放时钟 ==================== */
-
-function timeDriverTick(wall: number) {
-  rafId = requestAnimationFrame(timeDriverTick)
-
-  // 播种帧（首帧 / 后台切回后的第一帧）：只记基准，不推进时间
-  if (lastFrameWall === 0) {
-    lastFrameWall = wall
-    return
-  }
-
-  let delta = (wall - lastFrameWall) / 1000
-  lastFrameWall = wall
-
-  if (delta <= 0 || !isPlaying.value || isSeeking.value)
-    return
-
-  // 兜底：长 GC / 宿主页面卡顿 / 断点调试后回来，绝不允许时间跳变
-  if (delta > MAX_FRAME_DELTA)
-    delta = MAX_FRAME_DELTA
-
-  advanceTime(fakeMedia.currentTime + delta)
-}
-
-function startTimeDriver() {
-  if (rafId !== null)
-    return
-
-  lastFrameWall = 0 // 重新播种：暂停期间的墙钟时间完全不计入
-  rafId = requestAnimationFrame(timeDriverTick)
-}
-
-function stopTimeDriver() {
-  if (rafId === null)
-    return
-
-  cancelAnimationFrame(rafId)
-  rafId = null
-  lastFrameWall = 0
-}
-
-/** 推进到指定秒，负责结尾判定 */
-function advanceTime(next: number) {
-  const total = totalDuration.value
-
-  if (total <= 0)
-    return
-
-  if (next >= total) {
-    if (loopEnabled.value) {
-      applySeek(0) // 回 0 重播，播放态不变
-      return
-    }
-
-    applySeek(total) // 停在结尾
-    applyPlayState(false) // 到结尾自动暂停
-    return
-  }
-
-  fakeMedia.currentTime = next
-}
-
-/** 一切定位的唯一入口：钳制 + 写 currentTime + 通知库重排 */
-function applySeek(seconds: number) {
-  const total = totalDuration.value
-
-  fakeMedia.currentTime = total > 0
-    ? Math.min(total, Math.max(0, seconds))
-    : Math.max(0, seconds)
-  emitMediaEvent('seeking')
-}
-
-/** 只同步库实例的播放状态（拖动期间临时用），不动 isPlaying、不动时钟 */
-function setLibraryPaused(paused: boolean) {
-  emitMediaEvent(paused ? 'pause' : 'play')
-}
-
-/** 完整播放态：用户意图 + 时钟 + 库 */
-function applyPlayState(playing: boolean) {
-  if (playing && !canControl.value)
-    return
-
-  isPlaying.value = playing
-  setLibraryPaused(!playing)
-
-  if (playing)
-    startTimeDriver()
-  else
-    stopTimeDriver()
-}
-
-/** 后台期间时间不该推进，切回可见时丢弃隐藏期间的墙钟差 */
-function handleVisibilityChange() {
-  if (document.hidden)
-    return
-
-  lastFrameWall = 0
 }
 
 /**
@@ -655,154 +458,6 @@ function rebuildDanmakuForSettings() {
     return
 
   destroyInstances()
-  initDanmaku()
-}
-
-/* ==================== 自定义播放控制 ==================== */
-
-function handlePlayToggle() {
-  if (isPlaying.value) {
-    applyPlayState(false)
-    return
-  }
-
-  if (!canControl.value)
-    return
-
-  // 停在结尾时按播放：从头开始
-  if (fakeMedia.currentTime >= totalDuration.value)
-    applySeek(0)
-
-  applyPlayState(true)
-}
-
-function stepTime(delta: number) {
-  if (totalDuration.value <= 0)
-    return
-
-  const next = fakeMedia.currentTime + delta
-
-  if (next >= totalDuration.value)
-    advanceTime(next) // 复用结尾逻辑
-  else
-    applySeek(next)
-}
-
-function handleReset() {
-  destroyDanmaku() // 停表 + 暂停 + 归零
-  initDanmaku() // 保留当前剧集，停在 0:00 暂停
-}
-
-function handleSliderInput(value: number | number[]) {
-  if (!isSeeking.value) {
-    isSeeking.value = true
-    resumeAfterSeek = isPlaying.value
-
-    // 拖动期间临时停库，否则每帧 seek 清屏后库的 RAF 又冒出新弹幕 → 闪烁
-    if (resumeAfterSeek)
-      setLibraryPaused(true)
-  }
-
-  applySeek(Number(value))
-}
-
-function handleSliderChange(value: number | number[]) {
-  applySeek(Number(value))
-  isSeeking.value = false
-
-  if (resumeAfterSeek)
-    setLibraryPaused(false)
-
-  resumeAfterSeek = false
-}
-
-function handleMinuteChange(val?: number) {
-  applySeek((val ?? 0) * 60 + displaySecond.value)
-}
-
-function handleSecondChange(val?: number) {
-  applySeek(displayMinute.value * 60 + (val ?? 0))
-}
-
-/* ==================== 弹幕加载 ==================== */
-
-async function cancelRequest(requestId: string, switching: boolean) {
-  try {
-    await chrome.runtime.sendMessage({ type: MessageType.CANCEL_BARRAGES, requestId, switching })
-  }
-  catch {
-    // 扩展升级或页面离开时通道可能已关闭；请求序号仍会挡住过期结果。
-  }
-}
-
-// 悬浮条的“重置弹幕”清空选择和在途请求，控制栏的 handleReset 仅回到本集起点。
-function clearEpisode(switching = false) {
-  episodeRequest++
-  clearTimeout(toastTimer)
-  offsetToast.value = ''
-  if (pendingRequest) {
-    const requestId = pendingRequest
-    pendingRequest = undefined
-    void cancelRequest(requestId, switching)
-  }
-  destroyDanmaku()
-  loadingVId.value = undefined
-  selectedEpisode.value = null
-  playbackVideoId.value = undefined
-  currentBarrages.value = prepareBarrages([])
-}
-
-async function selectEpisode(episode: Episode) {
-  const id = selectedVideoId.value
-  if (id == null)
-    return
-  const video = videoMap.value.get(id)
-  if (!video || disposed)
-    return
-
-  if (playLoading.value && playbackVideoId.value === id && loadingVId.value === episode.vid)
-    return
-
-  clearEpisode(true)
-  const request = episodeRequest
-  const { vid, duration } = episode
-  playbackVideoId.value = id
-  selectedEpisode.value = episode
-  let data = barrageCache.get(id, vid)
-  if (!data) {
-    loadingVId.value = vid
-    pendingRequest = `${Date.now()}:${request}`
-    let response: BarrageResponse | undefined
-    try {
-      response = await chrome.runtime.sendMessage({
-        type: MessageType.GET_BARRAGES,
-        requestId: pendingRequest,
-        params: { vid, duration, platform: video.platform },
-      })
-    }
-    catch {
-      // 消息通道断开与抓取失败一样可重试，过期请求不提示。
-    }
-    if (request !== episodeRequest)
-      return
-
-    pendingRequest = undefined
-    loadingVId.value = undefined
-    if (response?.status !== 1 || !Array.isArray(response.data)) {
-      clearEpisode()
-      ElMessage.error({ message: response?.message || '弹幕获取失败，请重新选择本集重试', appendTo: dialog.value })
-      return
-    }
-    data = prepareBarrages(response.data)
-    if (response.partial) {
-      ElMessage.warning({ message: '部分弹幕未能加载，重新选择本集可重试', appendTo: dialog.value })
-    }
-    else {
-      barrageCache.set(id, vid, data)
-    }
-  }
-
-  currentBarrages.value = data
   initDanmaku()
 }
 
@@ -818,8 +473,10 @@ function setCustomPlay(custom: boolean) {
 
   destroyDanmaku()
   // 加载中只更新模式。唯一的选集请求完成时会按最新模式初始化，不再并发加载同一集。
+  if (custom && playbackVideoId.value != null)
+    selectedVideoId.value = playbackVideoId.value
   if (!playLoading.value && selectedEpisode.value)
-    initDanmaku()
+    initDanmaku(true)
 }
 
 /* ==================== 选项面板 ==================== */
@@ -923,11 +580,9 @@ function handleBarrageSettingChange() {
 }
 
 function resetBarrageSettings() {
-  const previousLayout = barrageLayout.value
   Object.assign(barrageSettings, DEFAULT_BARRAGE_SETTINGS)
   saveBarrageSettings()
-  if (previousLayout !== barrageLayout.value)
-    nextTick(rebuildDanmakuForSettings)
+  nextTick(rebuildDanmakuForSettings)
 }
 
 function togglePlayMode() {
@@ -1034,13 +689,30 @@ const handleMessage: Parameters<typeof chrome.runtime.onMessage.addListener>[0] 
       libraryRevision++
       syncTiming(message.timingId, message.timing)
     }
+    else if (message.historyEdit) {
+      const { historyEdit, revision } = message
+      const video = videoMap.value.get(historyEdit.id)
+      const previous = video?.revision ?? 0
+      if (revision <= previous)
+        return
+      libraryRevision++
+      if (video && revision === previous + 1) {
+        video.history = applyHistoryEdit(video.history, historyEdit)
+        video.revision = revision
+      }
+      else {
+        // 广播可能乱序，缺少中间更新时重新读取已提交的完整记录。
+        getVideos()
+      }
+    }
     else if (typeof message.deletedId === 'number') {
       removeVideo(message.deletedId)
     }
     else if (message.video?.id != null) {
-      upsertVideo(message.video, message.renamed)
+      upsertVideo(message.video, message.updated)
     }
     else {
+      libraryRevision++
       getVideos()
     }
     return
@@ -1064,15 +736,18 @@ const handleMessage: Parameters<typeof chrome.runtime.onMessage.addListener>[0] 
   sendResponse({ status: 1 })
 }
 
-watch(selectedVideoId, (id) => {
-  // 自动模式允许浏览别的剧，但已离开的列表不能再提交未完成的选集请求。
-  if ((playLoading.value && id !== playbackVideoId.value) || (id == null && isCustomPlay.value))
-    clearEpisode()
-}, { flush: 'sync' })
-
-function cancelPendingEpisode() {
-  if (pendingRequest)
-    clearEpisode()
+function handleStorageChange(changes: Record<string, chrome.storage.StorageChange>, area: string) {
+  if (area !== 'local')
+    return
+  if (changes.episodeOrderDesc)
+    isEpisodeOrderDesc.value = changes.episodeOrderDesc.newValue === true
+  if (changes.barrageSettings) {
+    const next = normalizeBarrageSettings(changes.barrageSettings.newValue)
+    const changed = (Object.keys(next) as (keyof typeof next)[]).some(key => key !== 'opacity' && next[key] !== barrageSettings[key])
+    Object.assign(barrageSettings, next)
+    if (changed)
+      nextTick(rebuildDanmakuForSettings)
+  }
 }
 
 const stageObserver = new ResizeObserver(handleViewportResize)
@@ -1081,12 +756,11 @@ onMounted(() => {
   // 只记录本实例的宿主，避免命中页面中恰好同名的元素。
   const shadow = dialog.value?.getRootNode() as ShadowRoot | undefined
   uiRoot = shadow?.host.parentElement ?? null
+  chrome.storage.onChanged.addListener(handleStorageChange)
   chrome.runtime.onMessage.addListener(handleMessage)
   document.addEventListener('fullscreenchange', handleFullscreenChange)
   document.addEventListener('keydown', handleOffsetShortcut, true)
   window.addEventListener('resize', handleViewportResize)
-  window.addEventListener('pagehide', cancelPendingEpisode)
-  document.addEventListener('visibilitychange', handleVisibilityChange)
   getVideos()
   if (scrollBarrageEl.value)
     stageObserver.observe(scrollBarrageEl.value)
@@ -1098,17 +772,15 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true
+  chrome.storage.onChanged.removeListener(handleStorageChange)
   chrome.runtime.onMessage.removeListener(handleMessage)
   document.removeEventListener('fullscreenchange', handleFullscreenChange)
   document.removeEventListener('keydown', handleOffsetShortcut, true)
   window.removeEventListener('resize', handleViewportResize)
-  window.removeEventListener('pagehide', cancelPendingEpisode)
-  document.removeEventListener('visibilitychange', handleVisibilityChange)
   stageObserver.disconnect()
   stopRailDrag()
   stopFullscreenEffects()
   handleBubbleMouseleave()
-  clearEpisode()
   if (isFullscreen.value && uiRoot && uiRoot.parentElement !== document.body)
     document.body.appendChild(uiRoot)
   if (viewportResizeTimer !== null)
@@ -1226,8 +898,9 @@ provide(contentInjectionKey, {
                 <VideoList
                   v-if="!selectedVideoId"
                   v-model:active="activeMenu"
+                  v-model:favorites-only="favoritesOnly"
                   @deleted="removeVideo"
-                  @renamed="upsertVideo($event, true)"
+                  @updated="upsertVideo($event, true)"
                 />
                 <EpisodeList
                   v-else
@@ -1236,87 +909,7 @@ provide(contentInjectionKey, {
                 />
               </Transition>
             </div>
-            <div v-if="isCustomPlay && selectedVideoId" :class="`${prefix}-popup__control`">
-              <div :class="`${prefix}-popup__transport`">
-                <el-button
-                  :class="{ active: loopEnabled }"
-                  :disabled="!canControl"
-                  :title="`循环播放：${loopEnabled ? '已开启' : '已关闭'}`"
-                  size="small"
-                  @click="loopEnabled = !loopEnabled"
-                >
-                  循环
-                </el-button>
-                <div :class="`${prefix}-popup__transport-main`">
-                  <el-button
-                    :disabled="!canControl"
-                    :title="`快退 ${STEP_SECONDS} 秒`"
-                    size="small"
-                    @click="stepTime(-STEP_SECONDS)"
-                  >
-                    <el-icon><RefreshLeft /></el-icon>
-                  </el-button>
-                  <el-button
-                    :class="{ playing: isPlaying }"
-                    :disabled="!canControl"
-                    :loading="playLoading"
-                    :title="isPlaying ? '暂停' : '播放'"
-                    type="primary"
-                    size="small"
-                    @click="handlePlayToggle"
-                  >
-                    <el-icon v-if="!playLoading">
-                      <VideoPause v-if="isPlaying" />
-                      <VideoPlay v-else />
-                    </el-icon>
-                  </el-button>
-                  <el-button
-                    :disabled="!canControl"
-                    :title="`快进 ${STEP_SECONDS} 秒`"
-                    size="small"
-                    @click="stepTime(STEP_SECONDS)"
-                  >
-                    <el-icon><RefreshRight /></el-icon>
-                  </el-button>
-                </div>
-                <el-button :disabled="!canControl" size="small" @click="handleReset">
-                  重置
-                </el-button>
-              </div>
-              <!-- 拖动过程只发 update:modelValue（el-slider 不发 input），松手才发 change -->
-              <el-slider
-                :model-value="fakeMedia.currentTime"
-                :disabled="!canControl"
-                :max="totalDuration || 1"
-                :min="0"
-                :show-tooltip="false"
-                :step="1"
-                @change="handleSliderChange"
-                @update:model-value="handleSliderInput"
-              />
-              <div :class="`${prefix}-popup__timer`">
-                <el-input-number
-                  :controls="false"
-                  :disabled="!canControl"
-                  :max="Math.floor(totalDuration / 60)"
-                  :min="0"
-                  :model-value="displayMinute"
-                  size="small"
-                  @change="handleMinuteChange"
-                />
-                <span style="margin: 0 5px">:</span>
-                <el-input-number
-                  :controls="false"
-                  :disabled="!canControl"
-                  :max="59"
-                  :min="0"
-                  :model-value="displaySecond"
-                  size="small"
-                  @change="handleSecondChange"
-                />
-                <span :class="`${prefix}-popup__duration`">/ {{ formatTime(totalDuration) }}</span>
-              </div>
-            </div>
+            <PlaybackControls v-if="isCustomPlay && selectedVideoId" :controls="controls" />
           </div>
         </Transition>
         <Transition :name="panelTransition">
@@ -1374,112 +967,19 @@ provide(contentInjectionKey, {
                 {{ playLoading ? '弹幕加载中…' : '请先在播放列表中选择一集' }}
               </div>
             </section>
-            <div v-else :class="`${prefix}-settings__body`">
-              <div :class="`${prefix}-settings__item`">
-                <div :class="`${prefix}-settings__label`">
-                  <span>播放速度</span>
-                  <strong>{{ barrageSettings.speed.toFixed(1) }}x</strong>
-                </div>
-                <el-slider
-                  v-model="barrageSettings.speed"
-                  :min="0.5"
-                  :max="2"
-                  :step="0.1"
-                  :show-tooltip="false"
-                  @change="handleBarrageSettingChange"
-                />
-                <div :class="`${prefix}-settings__scale`">
-                  <span>慢</span>
-                  <span>快</span>
-                </div>
-              </div>
-              <div :class="`${prefix}-settings__item`">
-                <div :class="`${prefix}-settings__label`">
-                  <span>字体大小</span>
-                  <strong>{{ barrageSettings.fontSize }}px</strong>
-                </div>
-                <el-slider
-                  v-model="barrageSettings.fontSize"
-                  :min="12"
-                  :max="32"
-                  :step="2"
-                  :show-tooltip="false"
-                  show-stops
-                  @change="handleBarrageSettingChange"
-                />
-                <div :class="`${prefix}-settings__scale`">
-                  <span>小</span>
-                  <span>大</span>
-                </div>
-              </div>
-              <div :class="`${prefix}-settings__item`">
-                <div :class="`${prefix}-settings__label`">
-                  <span>不透明度</span>
-                  <strong>{{ barrageSettings.opacity }}%</strong>
-                </div>
-                <el-slider
-                  v-model="barrageSettings.opacity"
-                  :min="MIN_BARRAGE_OPACITY"
-                  :max="100"
-                  :step="5"
-                  :show-tooltip="false"
-                  @change="saveBarrageSettings"
-                />
-                <div :class="`${prefix}-settings__scale`">
-                  <span>透明</span>
-                  <span>不透明</span>
-                </div>
-              </div>
-              <div :class="`${prefix}-settings__item`">
-                <div :class="`${prefix}-settings__label`">
-                  <span>显示区域</span>
-                  <strong>{{ barrageSettings.displayArea }}%</strong>
-                </div>
-                <el-segmented
-                  v-model="barrageSettings.displayArea"
-                  :options="displayAreaOptions"
-                  @change="handleBarrageSettingChange"
-                />
-              </div>
-              <div :class="`${prefix}-settings__item`">
-                <div :class="`${prefix}-settings__label`">
-                  <span>弹幕密度</span>
-                  <strong>{{ densityLevel }} · {{ barrageSettings.density }}%</strong>
-                </div>
-                <el-slider
-                  v-model="barrageSettings.density"
-                  :min="20"
-                  :max="100"
-                  :step="10"
-                  :show-tooltip="false"
-                  show-stops
-                  @change="handleBarrageSettingChange"
-                />
-                <div :class="`${prefix}-settings__scale`">
-                  <span>稀疏</span>
-                  <span>密集</span>
-                </div>
-              </div>
-              <div :class="`${prefix}-settings__hint`">
-                <template v-if="barrageSettings.density >= 100">
-                  100% 密度已关闭{{ currentPlatformName }}的平台数量限流，仅保留轨道防重叠。
-                </template>
-                <template v-else>
-                  当前按{{ currentPlatformName }}的数据量、密度和显示区域逐步增加每秒弹幕数量。
-                </template>
-              </div>
-            </div>
+            <DisplaySettings
+              v-else
+              :model-value="barrageSettings"
+              @reset="resetBarrageSettings"
+              @save="saveBarrageSettings"
+              @rebuild="handleBarrageSettingChange"
+            />
             <div v-if="timingOpen && canAdjust" class="crx-content-settings__footer crx-timing-actions">
               <el-button size="small" :disabled="offsetMs === 0" @click="setOffset(0)">
                 本集归零
               </el-button>
               <el-button type="primary" size="small" :disabled="!hasOverrides" @click="setOffset(offsetMs, 'series')">
                 应用到全剧
-              </el-button>
-            </div>
-            <div v-else-if="!timingOpen" :class="`${prefix}-settings__footer`">
-              <el-button size="small" @click="resetBarrageSettings">
-                恢复默认
               </el-button>
             </div>
           </div>

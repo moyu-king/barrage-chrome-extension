@@ -16,7 +16,7 @@ pnpm lint:fix     # ESLint 自动修复
 pnpm protoc       # 根据 src/protobuf/barrage.proto 重新生成 protobuf 绑定
 ```
 
-`tests/stability.test.ts` 覆盖判重、LRU、密度排布、面板和菜单定位、请求复用、取消、并发、超时、时间偏移和快捷键；不依赖真实平台。
+`tests/stability.test.ts` 覆盖判重、LRU、密度排布、面板和菜单定位、请求复用、取消、并发、超时、时间偏移、快捷键、追剧记录、排序、备份、站点设置键、弹幕合并、颜色及低密度过滤。测试使用本地数据。
 
 ## 项目概览
 
@@ -29,7 +29,8 @@ pnpm protoc       # 根据 src/protobuf/barrage.proto 重新生成 protobuf 绑�
 ```
 src/
 ├── background.ts            Service Worker：消息路由 + declarativeNetRequest 动态规则
-├── content.ts               Content Script 引导：建 #crx-root、注册 <crx-content>、挂载 content.vue
+├── content.ts               轻量入口，启动站点检测
+├── mount-content.ts         注册 <crx-content>、创建 #crx-root、挂载和销毁 content.vue
 ├── popup.ts                 Popup 引导：挂载 popup.vue
 ├── message-type.ts          MessageType 枚举
 ├── symbol.ts                contentInjectionKey + ContentInjection 接口
@@ -37,12 +38,19 @@ src/
 │   ├── content.vue          轻 DOM 包装层：floatBubbleOpened 开关，只渲染 <crx-content>
 │   ├── content.ce.vue       核心组件：弹幕、播放、悬浮条、全屏、增删改查 UI
 │   ├── video-list.ce.vue    视频网格 + 右键菜单 + 行内重命名
-│   ├── episode-list.vue     剧集列表（无 <style> 块，样式在 content.ce.scss）
+│   ├── episode-list.vue     剧集列表、定位、上下集和追剧标记
+│   ├── playback-controls.vue 自定义播放控制栏
+│   ├── display-settings.vue  密度、外观、过滤与颜色设置
+│   ├── backup-panel.vue      备份导入导出与确认
 │   ├── context-menu.ce.vue  单例视频右键菜单
 │   ├── scroll-label.ce.vue  长文本跑马灯
 │   ├── popup.vue            工具栏弹窗外壳：「搜索」/「设置」两个 tab
 │   └── search-panel.vue     搜索面板 + 当前页面卡片
 ├── hooks/
+│   ├── startPage.ts           站点偏好、动态视频检测和按需挂载
+│   ├── useCustomPlayback.ts   自定义媒体、播放时钟和进度操作
+│   ├── usePlaybackHistory.ts  选集、已播放和分集进度保存
+│   ├── useEpisodeLoader.ts    选集请求、缓存、取消和切换
 │   ├── useBarrageTiming.ts    当前播放剧集的偏移预览、合并保存与同步
 │   ├── useDraggableRail.ts     悬浮条拖拽 + 吸附
 │   ├── useIframeMouseBridge.ts 全屏 iframe 鼠标事件桥
@@ -50,6 +58,9 @@ src/
 ├── shared/                  无后台副作用，供三个入口共享
 │   ├── barrage-timing.ts    分集和全剧时间偏移的共享规则
 │   ├── models.ts            Platform、BarrageMode 和通信数据结构
+│   ├── library.ts           播放记录、置顶和拖动顺序
+│   ├── backup.ts            JSON 备份校验、导出与导入去重
+│   ├── site.ts              站点设置键
 │   └── search.ts            搜索结果校验和 extractTvidFromUrl
 ├── service/                 仅 Service Worker 侧使用
 │   ├── base.ts              axios 实例、getDB()
@@ -80,10 +91,10 @@ src/
 | 入口 | 文件 | 用途 |
 |------|------|------|
 | Service Worker | `src/background.ts` | 消息中枢、declarativeNetRequest 跨域规则、连接 content ↔ popup |
-| Content Script | `src/content.ts` | 注入到每个页面。通过 `defineCustomElement` 创建 Web Component（`<crx-content>`）并挂载一个 Vue 包装组件 |
+| Content Script | `src/content.ts` | 每页只启动轻量检测。需要界面时通过 `defineCustomElement` 创建 Web Component（`<crx-content>`）并挂载一个 Vue 包装组件 |
 | Popup | `src/popup.ts` | 工具栏按钮弹窗（搜索/手动添加视频 + 设置面板） |
 
-`content.ts` 只做引导：建 `#crx-root` 追加到 `document.body`、`customElements.define('crx-content', defineCustomElement(ContentCe))`、再把 `content.vue` 挂到该 root。它自身**不含任何消息处理**，监听器都在 `content.vue` 与 `content.ce.vue` 里。`vite.config.ts` 里 `isCustomElement: tag => tag === 'crx-content'` 让 Vue 编译器把这个标签当原生元素。
+轻量入口按全局开关及当前主机名的偏好运行。默认 auto 检测顶层页面和同源 iframe 中的 video，之后只观察新增节点。always 直接加载，off 卸载并停止检测。首次加载必须先等待 @webcomponents/custom-elements，再动态导入 mount-content.ts，确保 Vue 使用正确的 HTMLElement。关闭 Vite 的 modulePreload，避免向宿主站点请求扩展分块。界面加载后断开检测，关闭时卸载应用并移除根节点。
 
 ### 消息流转
 
@@ -100,7 +111,7 @@ Content Script ←→ Service Worker ←→ 平台 API（Bilibili/腾讯/爱奇�
 
 background 的路由是单个 `chrome.runtime.onMessage.addListener` 里的 `switch (message.type)`，**`return true` 写在 switch 外面、是无条件的**（不是只在异步分支里），所以包括 `GET_VIDEO_NAME`、`OPEN_ADD_PANEL` 这些没有 case 的类型也会返回 `true`。监听器回调不能写成 `async`。
 
-例外：`MessageType.OPEN_ADD_PANEL`（popup → 内容脚本，弹「添加当前页面」确认框）由 popup 直接 `chrome.tabs.sendMessage` 发给标签页，**不经 background**，因此 `background.ts` 里没有对应 case。手动添加的参数解析与保存全部在内容脚本里完成（爱奇艺必须读页面 DOM），popup 只用 `matchManualAddPlatform` 判断能否添加，成功后关闭自己以免挡住页面弹窗。监听器与弹窗都在 `content.ce.vue` 中；解析是同步的，所以**不要 `return true`**。
+手动添加时，popup 通过 `chrome.tabs.sendMessage` 直接向页面发送 `PREPARE_PANEL`，等界面加载完成后再发送 `OPEN_ADD_PANEL`。这两条消息均不经后台。前者在 startPage.ts 异步处理，后者在 content.ce.vue 同步解析页面并打开确认框。爱奇艺可能需要读取页面 DOM。
 
 `MessageType.GET_VIDEO_NAME` 是死枚举——全仓库只有它自己的声明，没有任何发送方或 handler。
 
@@ -115,19 +126,33 @@ interface Video {
   platform: Platform
   params: Record<string, any>
   timing?: BarrageTiming
+  history?: PlaybackHistory
+  favorite?: boolean
+  pinned?: boolean
+  order?: number
+  revision?: number
 }
 ```
 
 `id` 可选，因为是 autoIncrement 分配的。**只有 Service Worker 侧碰 IndexedDB**，CRUD 全部收口在 `service/video.ts`（content 与 popup 一律通过消息间接读写）。
 
-**chrome.storage.local** —— 共 5 个键：
+**追剧与排序**
+
+选集成功写入 history.lastVid，开始播放后将 vid 加入 played。自定义模式按 vid 在 positions 保存整秒进度，正常播放约每 10 秒写一次，暂停、定位、切集、页面隐藏和卸载时提交。播放结束或控制栏重置会清除该集进度。自动模式只读真实视频时间。上集、下集始终按平台原始集序切换。置顶优先，同平台、同置顶状态内可拖动。更新历史时广播本集增量和 revision，发现版本跳跃时重新加载列表。时间偏移使用独立版本。
+
+**备份**
+
+JSON 格式 barrage-extension v1，按显示顺序导出，不携带数据库自增 ID。导入时弹窗和后台分别校验。后台在同一事务内判重并追加新剧，保留本地同剧和进度，随后恢复显示设置和集数排序。站点偏好、播放模式与悬浮条位置不随备份迁移。
+
+**chrome.storage.local**
 
 | 键 | 形状 | 读 | 写 | 同步 |
 |----|------|----|----|------|
-| `floatBubbleOpened` | `boolean` | `content.vue`、`popup.vue` | `popup.vue` | **是**（`type: 'popup'` 广播） |
+| `site:<hostname>` 或 `site:file` | auto / always / off | startPage.ts、popup.vue | popup.vue | storage.onChanged |
+| `floatBubbleOpened` | `boolean` | `startPage.ts`、`popup.vue` | `popup.vue` | storage.onChanged 和 popup 广播 |
 | `isCustomPlay` | `boolean` | `content.ce.vue`、`popup.vue` | `popup.vue`、`content.ce.vue` | **仅 popup → content**，反向不同步 |
-| `barrageSettings` | `BarragePlaybackSettings` | `content.ce.vue` | `content.ce.vue` | 否 |
-| `episodeOrderDesc` | `boolean` | `content.ce.vue` | `episode-list.vue` | 否 |
+| `barrageSettings` | `BarragePlaybackSettings` | `content.ce.vue` | `content.ce.vue`、备份导入 | storage.onChanged |
+| `episodeOrderDesc` | `boolean` | `content.ce.vue` | `episode-list.vue`、备份导入 | storage.onChanged |
 | `floatBubblePosition` | `{ side: 'left' \| 'right', top: number }` | `content.ce.vue` | `content.ce.vue` | 否 |
 
 `floatBubblePosition.top` 是**视口 px**；`restoreBubblePosition` 会校验两个字段并拒绝非有限的 `top`。`content.ce.vue` 在初始化时用一次 `chrome.storage.local.get([...])` 批量读 4 个键（不含 `floatBubbleOpened`），读完才把 `initialized` 置为 `true` —— **`initialized` 才是悬浮条的挂载开关**，所以这个顺序不能调。
@@ -182,12 +207,14 @@ interface Video {
 
 最小档 1/8（12.5%）是给上下带黑边的宽银幕电影准备的：16:9 屏幕上顶部黑边占屏高 `50 × (1 − 屏幕宽高比 / 片源宽高比)`，2.35:1 是 12.2%、2.39:1 是 12.8%，12.5% 正好卡在两者之间，弹幕带落进黑边里不压画面。这只是个折中值——16:10 屏上同一部片子的黑边是 16.0%，1.85:1 片源则只有 1.9%（任何档位都会压到画面）。要精确贴合得按 `videoWidth / videoHeight` 与视口比例实时算，且识别不了黑边烤进画面的 1920×1080 片源。
 
+另有五个布尔项。showScroll、showTop、showBottom、mergeDuplicates 默认开启，originalColor 默认关闭。渲染只取平台样式中的合法十六进制颜色，其余用白色。
+
 ### 过滤与密度
 
 当前集用 `shallowRef` 整体替换。`barrageLayout` 只含速度、字号、密度、显示区域。透明度直接作用于两个舞台，不参与过滤或实例重建。弹幕库会给评论挂载 DOM 节点，`createDanmakuComments` 须为每个实例新建评论列表，不放进响应式缓存。
 
 1. 获取完成后 `prepareBarrages` 丢弃空内容或非法时间，分组后分别按 offset 升序、weight 降序排序，原数组不变。完整成功的预处理结果进入 LRU。
-2. `sampleBarrages` 只依赖当前集、平台和密度，进行权重、长度、抽样和固定弹幕限流。100% 密度跳过此步骤。
+2. `sampleBarrages` 先应用显示类型和重复合并。相同类型与去首尾空白后的同文弹幕按第一条起算 10 秒合并，保留首条时间和最高权重。滚动、固定两组独立判断，合并后数量不超过 max(10, 剧集秒数 / 10) 时跳过权重、长度和比例抽样。满密度保留类型和合并选项，跳过固定限流。
 3. `filterBarragesForDisplay` 使用当前舞台尺寸计算滚动弹幕轨道；同一字号的文字宽度存于 WeakMap，字号改变后重建。直接传原始数组时仍可一次性完成以上全部步骤。
 
 **没有模式白名单**。`BarrageMode`（`shared/models.ts`）有 `SCROLL=0 / BOTTOM=4 / TOP=5 / REVERSE=6 / ADVANTAGE=7 / CODE=8 / SCRIPT=9`，但代码只特判 TOP/BOTTOM，`REVERSE`/`ADVANTAGE`/`CODE`/`SCRIPT` 会被当成滚动弹幕渲染。渲染侧 `createDanmakuComments` 又进一步收敛成 `mode === TOP ? 'top' : 'bottom'` —— **任何非 TOP 的 special 都按底部渲染**。实际抓取器只产出 SCROLL/TOP/BOTTOM。
@@ -225,7 +252,7 @@ interface Video {
 
 - `initDanmaku()` —— 一起创建。内部先解析媒体元素：非自定义模式找页面 `<video>`，找不到再扫同源 iframe；仍然没有就弹 `ElNotification` 并**直接赋值 `isCustomPlay.value = true` 回退到自定义模式**（这里刻意不走 `setCustomPlay`；降级也**只写本地 ref、不写 storage**，所以 storage 里仍是「自动」—— 本页的真实模式看悬浮球气泡上的 `A`/`C`，popup 的开关只是设置本身）。Danmaku 库构造函数内部会调用 `resize()`，因此仅在视口/布局变化后才需要显式 `resize()`。
 - `destroyInstances()` —— 只销毁实例，**不动时间也不动播放态**。
-- `destroyDanmaku(resetTime = true)` —— 在 `destroyInstances()` 之上停表 + `isPlaying = false` + 复位时间。
+- `destroyDanmaku()` —— 在 `destroyInstances()` 之上停表 + `isPlaying = false` + 复位时间。
 
 `rebuildDanmakuForSettings()`（布局设置变更 / 视口变化 / 全屏切换后）走的是 `destroyInstances()` + `initDanmaku()`。 `ResizeObserver` 监听滚动舞台，初始化前把真实宽高写入 ref，确保尺寸变化使轨道分配缓存失效。
 
@@ -241,7 +268,7 @@ interface Video {
 悬浮条「重置弹幕」走 `clearEpisode()`，清空选中剧集、播放状态并取消请求；自定义控制栏的「重置」走 `handleReset()`，保留剧集，回到 0:00 暂停。
 
 - **自动模式**：同步到页面上的真实 `<video>` 元素。找不到视频时回退到自定义模式。
-- **自定义模式**：使用响应式 `fakeMedia` 对象驱动。控件为播放/暂停、±10 秒步进（`STEP_SECONDS = 10`）、进度条、分/秒输入框，另有循环播放开关；到达结尾自动暂停。切换模式或选中剧集时会自动加载该集弹幕并停在 0:00。
+- **自定义模式**：使用响应式 `fakeMedia` 对象驱动。控件为播放/暂停、±10 秒步进（`STEP_SECONDS = 10`）、进度条、分/秒输入框，另有循环播放开关；到达结尾自动暂停。切到自定义模式或重新选中剧集后恢复该集的有效进度并暂停，缺少进度或进度越界时从零开始。重建实例保留当前时间与播放态。
 
 ### `fakeMedia` 的约束
 
@@ -382,6 +409,6 @@ Content Script 的 UI 使用 Vue Custom Elements 以避免与宿主页面的 CSS
 
 ## 扩展打包
 
-`@crxjs/vite-plugin` 在构建时处理 `manifest.json`。它解析 content script 路径（`src/content.ts`）、注入 Web Components polyfill（`custom-elements.min.js`，manifest 里显式列在 `content.ts` 之前），并生成可直接加载的 `dist/` 目录。在 Chrome 中以「已解压的扩展程序」方式加载 `dist/` 目录即可使用。
+`@crxjs/vite-plugin` 在构建时处理 `manifest.json`。它解析 content script 路径（`src/content.ts`）、拆出按需加载的 Web Components polyfill 和界面模块，并生成可直接加载的 `dist/` 目录。在 Chrome 中以「已解压的扩展程序」方式加载 `dist/` 目录即可使用。
 
 `manifest.json` 的权限是 6 个（`activeTab`、`tabs`、`storage`、`declarativeNetRequest`、`declarativeNetRequestWithHostAccess`、`declarativeNetRequestFeedback`）配 6 条 host_permissions，content script 匹配 `<all_urls>`。源清单不手写 `web_accessible_resources`，由插件在构建时生成。检查 `dist/manifest.json` 时，内容脚本不应有 `css` 字段，页面资源也不应包含后台脚本。

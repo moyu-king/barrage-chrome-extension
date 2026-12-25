@@ -1,6 +1,9 @@
 <script setup lang="ts">
+import type { SiteMode } from '@/shared/site'
 import { ChatDotRound, Search, Setting, VideoPlay } from '@element-plus/icons-vue'
 import { defineAsyncComponent } from 'vue'
+import { siteKey } from '@/shared/site'
+import BackupPanel from './backup-panel.vue'
 
 const SearchPanel = defineAsyncComponent(() => import('./search-panel.vue'))
 
@@ -8,6 +11,23 @@ const prefix = 'crx-popup'
 const activeTab = ref<'search' | 'settings'>('search')
 const floatBubbleOpened = ref(true)
 const isCustomPlay = ref(false)
+const currentSite = ref('')
+const siteMode = ref<SiteMode>('auto')
+const siteOptions = [
+  { label: '检测视频', value: 'auto' },
+  { label: '始终显示', value: 'always' },
+  { label: '本站停用', value: 'off' },
+]
+
+chrome.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
+  const key = siteKey(tab?.url ?? '')
+  if (!key)
+    return
+  const data = await chrome.storage.local.get(key)
+  siteMode.value = data[key] ?? 'auto'
+  currentSite.value = key
+  watch(siteMode, mode => chrome.storage.local.set({ [key]: mode }))
+})
 
 chrome.storage.local.get(['floatBubbleOpened', 'isCustomPlay']).then((result) => {
   // 悬浮球显示
@@ -84,9 +104,12 @@ function sendMsgToAllContent(msg: Record<string, any>) {
           </div>
           <el-switch v-model="isCustomPlay" aria-label="自定义播放" />
         </div>
-        <p class="preferences__note">
-          以上设置对所有标签页生效。只想切换当前页面的播放模式？点击悬浮条上的 A / C 即可。
-        </p>
+        <div v-if="currentSite" class="setting-block">
+          <strong>{{ currentSite === 'site:file' ? '本地文件' : currentSite.slice(5) }}</strong>
+          <el-segmented v-model="siteMode" :options="siteOptions" :disabled="!floatBubbleOpened" />
+          <p>{{ !floatBubbleOpened ? '请先开启全局悬浮条。' : '检测不到嵌入式播放器时，可选「始终显示」。' }}</p>
+        </div>
+        <BackupPanel />
       </section>
     </div>
     <div :class="`${prefix}__footer`">

@@ -1,6 +1,8 @@
-import type { BaseResponse, TimingEdit, Video, VideoCreateOpt } from '@/shared/models'
+import type { BaseResponse, HistoryEdit, TimingEdit, Video, VideoCreateOpt } from '@/shared/models'
 
+import { newVideos, readBackup } from '@/shared/backup'
 import { applyTimingEdit } from '@/shared/barrage-timing'
+import { applyHistoryEdit, moveVideos } from '@/shared/library'
 import { Platform } from '@/shared/models'
 import { buildVideoIdentityIndex, getVideoIdentity, hasIdentityOverlap, normalizeVideoId } from '@/utils/video-identity'
 import { getDB } from './base'
@@ -125,8 +127,60 @@ export async function deleteVideo(id: number) {
   return resp
 }
 
-export function updateVideo(id: number, data: Partial<VideoCreateOpt>) {
-  return modifyVideo(id, video => ({ ...video, ...data, id, timing: video.timing }))
+export function updateVideo(id: number, data: Partial<Pick<Video, 'name' | 'pinned' | 'favorite'>>) {
+  return modifyVideo(id, (video) => {
+    if (data.name !== undefined) {
+      if (!data.name.trim())
+        throw new Error('视频名称不能为空')
+      video.name = data.name.trim()
+    }
+    if (typeof data.pinned === 'boolean')
+      video.pinned = data.pinned
+    if (typeof data.favorite === 'boolean')
+      video.favorite = data.favorite
+    return video
+  })
+}
+
+export function updateHistory(edit: HistoryEdit) {
+  return modifyVideo(edit?.id, (video) => {
+    if (!edit.vid || typeof edit.vid !== 'string' || !['select', 'played', 'progress'].includes(edit.action))
+      throw new Error('剧集记录无效')
+    return { ...video, history: applyHistoryEdit(video.history, edit) }
+  })
+}
+
+export async function moveVideo(from: number, to: number) {
+  try {
+    const db = await getDB()
+    const tx = db.transaction('videos', 'readwrite')
+    const rows = moveVideos(await tx.store.getAll(), from, to)
+    await Promise.all([tx.done, ...rows.map(row => tx.store.put(row))])
+    return { status: 1, data: rows }
+  }
+  catch {
+    return { status: 0, message: '排序失败，请重试' }
+  }
+}
+
+export async function importLibrary(value: unknown) {
+  try {
+    const { videos, settings, descending } = readBackup(value)
+    const db = await getDB()
+    const tx = db.transaction('videos', 'readwrite')
+    const additions = newVideos(await tx.store.getAll(), videos)
+    await Promise.all([tx.done, ...additions.map(video => tx.store.add(video))])
+    try {
+      await chrome.storage.local.set({ barrageSettings: settings, episodeOrderDesc: descending })
+    }
+    catch {
+      return { status: 1, warning: '列表已导入，显示设置保存失败，请重试', added: additions.length }
+    }
+    return { status: 1, added: additions.length }
+  }
+  catch (error) {
+    return { status: 0, message: (error as Error).message }
+  }
 }
 
 export async function setBarrageOffset(edit: TimingEdit) {
@@ -139,11 +193,11 @@ export async function setBarrageOffset(edit: TimingEdit) {
   const result = await modifyVideo(edit.id, video => ({
     ...video,
     timing: applyTimingEdit(video.timing, edit),
-  }))
+  }), 'timing')
   return { ...result, data: result.data?.timing ?? null }
 }
 
-async function modifyVideo(id: number, modify: (video: Video) => Video) {
+async function modifyVideo(id: number, modify: (video: Video) => Video, scope: 'video' | 'timing' = 'video') {
   const resp = {
     status: 1,
     message: 'success',
@@ -159,6 +213,9 @@ async function modifyVideo(id: number, modify: (video: Video) => Video) {
       throw new Error('未找到视频！')
 
     const updated = modify(video)
+    // 偏移有独立的 revision，避免让进度增量误判为缺失更新。
+    if (scope === 'video')
+      updated.revision = (video.revision ?? 0) + 1
     await Promise.all([tx.store.put(updated), tx.done])
     resp.data = updated
   }

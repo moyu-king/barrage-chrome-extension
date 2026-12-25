@@ -15,6 +15,8 @@ export default defineConfig({
       { find: /^@\/(.+)/, replacement: resolve(__dirname, 'src/$1') },
     ],
   },
+  // 内容脚本按需加载时，避免向宿主页面插入指向站点 /assets 的预加载链接。
+  build: { modulePreload: false },
   server: {
     cors: true,
     host: '0.0.0.0',

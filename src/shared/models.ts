@@ -12,9 +12,27 @@ export interface Video {
   platform: Platform
   params: Record<string, any>
   timing?: BarrageTiming
+  history?: PlaybackHistory
+  pinned?: boolean
+  favorite?: boolean
+  order?: number
+  revision?: number
 }
 
-export type VideoCreateOpt = Omit<Video, 'id' | 'timing'>
+export type VideoCreateOpt = Pick<Video, 'platform' | 'params' | 'name'>
+
+export interface PlaybackHistory {
+  lastVid: string
+  played: string[]
+  positions: Record<string, number>
+}
+
+export interface HistoryEdit {
+  id: number
+  vid: string
+  action: 'select' | 'played' | 'progress'
+  seconds?: number
+}
 
 export interface BarrageTiming {
   revision: number

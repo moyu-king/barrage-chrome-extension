@@ -1,4 +1,4 @@
-import type { BarrageTiming, Video } from '@/shared/models'
+import type { BarrageTiming, HistoryEdit, Video } from '@/shared/models'
 import { MessageType } from '@/message-type'
 import {
   createVideo,
@@ -7,8 +7,11 @@ import {
   getAllVideos,
   getEpisodes,
   getTencentEmojis,
+  importLibrary,
+  moveVideo,
   searchVideos,
   setBarrageOffset,
+  updateHistory,
   updateVideo,
 } from '@/service'
 import { createBarrageTasks } from '@/service/barrage-tasks'
@@ -92,8 +95,10 @@ chrome.runtime.onInstalled?.addListener(() => {
 
 // 仅在事务成功后广播。由后台发起，不依赖 popup 或发起操作的组件仍然存活。
 type VideoChange
-  = | { video: Video, renamed?: boolean }
+  = | { video: Video, updated?: boolean }
+    | { historyEdit: HistoryEdit, revision: number }
     | { deletedId: number }
+    | { refresh: true }
     | { timingId: number, timing: BarrageTiming }
 
 function broadcastVideoChange(change: VideoChange) {
@@ -182,7 +187,32 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const { data, id } = message
       updateVideo(id, data).then((response) => {
         if (response.status === 1 && response.data)
-          broadcastVideoChange({ video: response.data, renamed: true })
+          broadcastVideoChange({ video: response.data, updated: true })
+        sendResponse(response)
+      })
+      break
+    }
+    case MessageType.UPDATE_HISTORY: {
+      updateHistory(message.edit).then(({ status, data, message: reason }) => {
+        // 定期保存只发本集变化，避免把整部剧的播放记录重复发给每个页面。
+        if (status === 1 && data?.revision != null)
+          broadcastVideoChange({ historyEdit: message.edit, revision: data.revision })
+        sendResponse({ status, message: reason })
+      })
+      break
+    }
+    case MessageType.MOVE_VIDEO: {
+      moveVideo(message.from, message.to).then((response) => {
+        if (response.status === 1)
+          broadcastVideoChange({ refresh: true })
+        sendResponse(response)
+      })
+      break
+    }
+    case MessageType.IMPORT_LIBRARY: {
+      importLibrary(message.backup).then((response) => {
+        if (response.status === 1)
+          broadcastVideoChange({ refresh: true })
         sendResponse(response)
       })
       break

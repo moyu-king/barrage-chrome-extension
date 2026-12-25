@@ -1,7 +1,7 @@
 {
   "name": "Barrage Extension",
   "description": "一个获取视频网站弹幕的拓展，目前支持bilibili、腾讯视频和爱奇艺",
-  "version": "2.3.3",
+  "version": "2.4.0",
   "manifest_version": 3,
   "icons": {
     "48": "barrage-icon.png"
@@ -27,7 +27,7 @@
   ],
   "content_scripts": [
     {
-      "js": ["./node_modules/@webcomponents/custom-elements/custom-elements.min.js", "src/content.ts"],
+      "js": ["src/content.ts"],
       "matches": ["<all_urls>"]
     }
   ],
