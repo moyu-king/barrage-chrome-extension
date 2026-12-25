@@ -94,7 +94,7 @@ src/
 | Content Script | `src/content.ts` | 每页只启动轻量检测。需要界面时通过 `defineCustomElement` 创建 Web Component（`<crx-content>`）并挂载一个 Vue 包装组件 |
 | Popup | `src/popup.ts` | 工具栏按钮弹窗（搜索/手动添加视频 + 设置面板） |
 
-轻量入口按全局开关及当前主机名的偏好运行。默认 auto 检测顶层页面和同源 iframe 中的 video，之后只观察新增节点。always 直接加载，off 卸载并停止检测。首次加载必须先等待 @webcomponents/custom-elements，再动态导入 mount-content.ts，确保 Vue 使用正确的 HTMLElement。关闭 Vite 的 modulePreload，避免向宿主站点请求扩展分块。界面加载后断开检测，关闭时卸载应用并移除根节点。
+轻量入口按全局开关及当前主机名的偏好运行。默认 always 直接加载悬浮条。auto 检测顶层页面和同源 iframe 中的 video，之后只观察新增节点。off 卸载并停止检测。首次加载必须先等待 @webcomponents/custom-elements，再动态导入 mount-content.ts，确保 Vue 使用正确的 HTMLElement。关闭 Vite 的 modulePreload，避免向宿主站点请求扩展分块。界面加载后断开检测，关闭时卸载应用并移除根节点。
 
 ### 消息流转
 

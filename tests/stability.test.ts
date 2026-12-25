@@ -8,7 +8,7 @@ import { makeBackup, newVideos, readBackup } from '../src/shared/backup'
 import { applyTimingEdit, getEpisodeOffset, MAX_OFFSET_MS, normalizeOffset } from '../src/shared/barrage-timing'
 import { applyHistoryEdit, compareVideos, moveVideos, resumeSeconds } from '../src/shared/library'
 import { BarrageMode, Platform } from '../src/shared/models'
-import { siteKey } from '../src/shared/site'
+import { resolveSiteMode, siteKey } from '../src/shared/site'
 import { BarrageCache } from '../src/utils/barrage-cache'
 import { createBarrageClock, formatOffset, getOffsetShortcut } from '../src/utils/barrage-clock'
 import { barrageColor } from '../src/utils/barrage-renderer'
@@ -355,6 +355,12 @@ test('导入拒绝未知版本、缺失平台参数、异常进度和不完整�
   assert.throws(() => readBackup({ ...data, videos: [{ ...series(1), params: {} }] }))
   assert.throws(() => readBackup({ ...data, videos: [{ ...series(1), history: { lastVid: 'a', played: [], positions: { a: -1 } } }] }))
   assert.throws(() => readBackup({ ...data, videos: [{ ...series(1), params: { season_id: '__proto__' } }] }))
+})
+
+test('未设置或清除站点偏好后始终显示悬浮条，保留已有选择', () => {
+  assert.equal(resolveSiteMode(), 'always')
+  for (const mode of ['auto', 'always', 'off'])
+    assert.equal(resolveSiteMode(mode), mode)
 })
 
 test('站点开关按主机名区分，所有本地文件共用设置，忽略浏览器内部页', () => {

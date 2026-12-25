@@ -1,13 +1,12 @@
-import type { SiteMode } from '@/shared/site'
 import { MessageType } from '@/message-type'
-import { siteKey } from '@/shared/site'
+import { resolveSiteMode, siteKey } from '@/shared/site'
 
-/** 无视频时只观察新增节点，不启动 Vue、读剧库或遍历整个网页的每一次变动。 */
+/** 默认直接显示悬浮条，只有「检测视频」模式需要等待播放器出现。 */
 export function startPage() {
   const key = siteKey(location.href)
   if (!key)
     return
-  let mode: SiteMode = 'auto'
+  let mode = resolveSiteMode()
   let enabled = false
   let requested = false
   let unmount: (() => void) | undefined
@@ -25,7 +24,7 @@ export function startPage() {
   })
   let frames = new WeakSet<Document>()
   const ready = chrome.storage.local.get(['floatBubbleOpened', key]).then((data) => {
-    mode = data[key] ?? 'auto'
+    mode = resolveSiteMode(data[key])
     enabled = data.floatBubbleOpened !== false
     reconcile()
   })
@@ -106,7 +105,7 @@ export function startPage() {
     if (area !== 'local' || (!changes[key] && !changes.floatBubbleOpened))
       return
     if (changes[key]) {
-      mode = changes[key].newValue ?? 'auto'
+      mode = resolveSiteMode(changes[key].newValue)
       if (mode === 'auto' && !document.querySelector('video') && !Array.from(document.querySelectorAll('iframe')).some(frame => frame.contentDocument?.querySelector('video'))) {
         reset()
       }

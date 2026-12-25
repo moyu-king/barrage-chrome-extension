@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import type { SiteMode } from '@/shared/site'
 import { ChatDotRound, Search, Setting, VideoPlay } from '@element-plus/icons-vue'
 import { defineAsyncComponent } from 'vue'
-import { siteKey } from '@/shared/site'
+import { resolveSiteMode, siteKey } from '@/shared/site'
 import BackupPanel from './backup-panel.vue'
 
 const SearchPanel = defineAsyncComponent(() => import('./search-panel.vue'))
@@ -12,7 +11,7 @@ const activeTab = ref<'search' | 'settings'>('search')
 const floatBubbleOpened = ref(true)
 const isCustomPlay = ref(false)
 const currentSite = ref('')
-const siteMode = ref<SiteMode>('auto')
+const siteMode = ref(resolveSiteMode())
 const siteOptions = [
   { label: '检测视频', value: 'auto' },
   { label: '始终显示', value: 'always' },
@@ -24,7 +23,7 @@ chrome.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
   if (!key)
     return
   const data = await chrome.storage.local.get(key)
-  siteMode.value = data[key] ?? 'auto'
+  siteMode.value = resolveSiteMode(data[key])
   currentSite.value = key
   watch(siteMode, mode => chrome.storage.local.set({ [key]: mode }))
 })
@@ -107,7 +106,7 @@ function sendMsgToAllContent(msg: Record<string, any>) {
         <div v-if="currentSite" class="setting-block">
           <strong>{{ currentSite === 'site:file' ? '本地文件' : currentSite.slice(5) }}</strong>
           <el-segmented v-model="siteMode" :options="siteOptions" :disabled="!floatBubbleOpened" />
-          <p>{{ !floatBubbleOpened ? '请先开启全局悬浮条。' : '检测不到嵌入式播放器时，可选「始终显示」。' }}</p>
+          <p>{{ !floatBubbleOpened ? '请先开启全局悬浮条。' : '悬浮条默认始终显示，可按站点单独设置。' }}</p>
         </div>
         <BackupPanel />
       </section>
